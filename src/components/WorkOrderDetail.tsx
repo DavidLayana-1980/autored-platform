@@ -289,8 +289,8 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
     },
     {
       id: 'INSURANCE',
-      label: insuranceClaim ? 'Aseguradora (Activo)' : 'Aseguradora',
-      visible: profile.capabilities.stagePipeline || Boolean(insuranceClaim) || order.workflowMode === 'STAGE_PIPELINE',
+      label: insuranceClaim ? 'Siniestro (Activo)' : 'Siniestro / Seguro',
+      visible: true,
     },
     { id: 'INTERNAL', label: 'Interno Taller', visible: true },
   ];

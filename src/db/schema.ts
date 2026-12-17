@@ -496,7 +496,7 @@ export const partsQuoteOffers = pgTable('parts_quote_offers', {
 });
 
 // ============================================================================
-// 6. FLUJO DE ASEGURADORAS Y SINIESTROS (LATONERÍA / PINTURA)
+// 6. FLUJO DE ASEGURADORAS Y SINIESTROS (ENDEREZADA / PINTURA)
 // ============================================================================
 
 export const insuranceClaims = pgTable('insurance_claims', {

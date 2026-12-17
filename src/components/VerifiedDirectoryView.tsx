@@ -71,7 +71,7 @@ export const VerifiedDirectoryView: React.FC<VerifiedDirectoryViewProps> = ({
             Directorio de Talleres y Especialistas Verificados
           </h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Encuentra rectificadoras, laboratorios diésel, eléctricos o latonerías en Ecuador y deriva una suborden con Guest Link en 1 toque.
+            Encuentra rectificadoras, laboratorios diésel, eléctricos o enderezadas en Ecuador y deriva una suborden con Guest Link en 1 toque.
           </p>
         </div>
       </div>

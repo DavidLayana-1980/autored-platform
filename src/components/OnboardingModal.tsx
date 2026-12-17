@@ -46,9 +46,9 @@ const MODE_CARDS: Array<{
   },
   {
     mode: 'STAGE_PIPELINE',
-    title: 'Latonería, Pintura y Siniestros',
+    title: 'Enderezada, Pintura y Siniestros',
     examples: 'Enderezada, pintura al horno, estética pesada, aseguradoras',
-    flowSummary: 'Control por etapas: Avalúo → Desarme → Latonería → Pintura → Armado',
+    flowSummary: 'Control por etapas: Avalúo → Desarme → Enderezada → Pintura → Armado',
   },
 ];
 
@@ -239,8 +239,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   },
                   {
                     key: 'stagePipeline' as const,
-                    label: 'Tablero por etapas y flujo aseguradoras',
-                    desc: 'Avalúo, Desarme, Latonería, Pintura y liquidación de siniestros.',
+                    label: 'Tablero por etapas de taller',
+                    desc: 'Avalúo, Desarme, Enderezada, Pintura, Armado y Entrega.',
                   },
                   {
                     key: 'privateLibrary' as const,

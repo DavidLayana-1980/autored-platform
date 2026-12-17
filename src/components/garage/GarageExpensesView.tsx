@@ -10,7 +10,7 @@ import type {
 } from '@/types/garage';
 import { EXPENSE_CATEGORY_LABELS } from '@/utils/ecuadorRtv';
 import { compressWorkshopImage } from '@/utils/imageCompression';
-import { formatUsd } from '@/utils/whatsapp';
+import { formatNumberEc, formatUsd } from '@/utils/whatsapp';
 
 interface GarageExpensesViewProps {
   vehicles: GarageVehicle[];
@@ -18,6 +18,7 @@ interface GarageExpensesViewProps {
   expenses: GaragePrivateExpense[];
   onAddExpense: (expense: GaragePrivateExpense) => void;
   onDeleteExpense: (expenseId: string) => void;
+  referenceDate: Date | null;
 }
 
 function createExpenseId(): string {
@@ -30,6 +31,7 @@ export const GarageExpensesView: React.FC<GarageExpensesViewProps> = ({
   expenses,
   onAddExpense,
   onDeleteExpense,
+  referenceDate,
 }) => {
   const activeVehicles = useMemo(() => vehicles.filter((v) => v.isActive), [vehicles]);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -39,7 +41,9 @@ export const GarageExpensesView: React.FC<GarageExpensesViewProps> = ({
   const [category, setCategory] = useState<GarageExpenseCategory>('FUEL');
   const [amount, setAmount] = useState('');
   const [odometer, setOdometer] = useState('');
-  const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [expenseDate, setExpenseDate] = useState('');
+  const defaultDate = referenceDate ? referenceDate.toISOString().slice(0, 10) : '';
+  const effectiveExpenseDate = expenseDate || defaultDate;
   const [notes, setNotes] = useState('');
   const [receiptUrl, setReceiptUrl] = useState<string | undefined>(undefined);
   const [compressing, setCompressing] = useState(false);
@@ -136,7 +140,7 @@ export const GarageExpensesView: React.FC<GarageExpensesViewProps> = ({
       amount: Number(numericAmount.toFixed(2)),
       odometerReading:
         parsedOdo && Number.isFinite(parsedOdo) && parsedOdo > 0 ? parsedOdo : undefined,
-      expenseDate,
+      expenseDate: effectiveExpenseDate || new Date().toISOString().slice(0, 10),
       notes: notes.trim() || EXPENSE_CATEGORY_LABELS[category],
       receiptUrl,
       createdAt: new Date().toISOString(),
@@ -292,7 +296,7 @@ export const GarageExpensesView: React.FC<GarageExpensesViewProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Fecha</label>
               <input
                 type="date"
-                value={expenseDate}
+                value={effectiveExpenseDate}
                 onChange={(e) => setExpenseDate(e.target.value)}
                 className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono"
               />
@@ -437,7 +441,7 @@ export const GarageExpensesView: React.FC<GarageExpensesViewProps> = ({
                         <p className="text-sm text-slate-900">{item.notes}</p>
                         {item.odometerReading && (
                           <p className="text-xs font-mono text-slate-500">
-                            Odómetro: {item.odometerReading.toLocaleString('es-EC')} km
+                            Odómetro: {formatNumberEc(item.odometerReading)} km
                           </p>
                         )}
                         {item.receiptUrl && (

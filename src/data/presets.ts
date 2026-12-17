@@ -226,9 +226,9 @@ export const WORKSHOP_PRESETS: Record<string, WorkshopProfile> = {
     whatsappPhone: '593984512098',
     ruc: '0190441289001',
     workflowMode: 'STAGE_PIPELINE',
-    profileLabel: 'Latonería, Pintura y Siniestros',
+    profileLabel: 'Enderezada, Pintura y Siniestros',
     profileSummary:
-      'Control visual por etapas (Avalúo → Desarme → Latonería → Pintura → Armado) con evidencias por panel.',
+      'Control visual por etapas (Avalúo → Desarme → Enderezada → Pintura → Armado) con evidencias por panel.',
     defaultAssetType: 'VEHICLE_LIGHT',
     usageUnit: 'KM',
     specialties: ['Enderezada', 'Pintura al horno', 'Pulido cerámico', 'Aseguradoras'],
@@ -239,7 +239,7 @@ export const WORKSHOP_PRESETS: Record<string, WorkshopProfile> = {
       privateLibrary: false,
       sriReady: true,
     },
-    pipelineStages: ['Avalúo', 'Desarme', 'Latonería', 'Pintura', 'Armado y Pulido'],
+    pipelineStages: ['Avalúo', 'Desarme', 'Enderezada', 'Pintura', 'Armado y Pulido'],
     quickCatalog: [
       {
         code: 'LAT-PAN-END',

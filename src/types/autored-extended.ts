@@ -123,9 +123,16 @@ export type InsuranceClaimStatus =
   | 'IN_REPAIR'
   | 'LIQUIDATED';
 
+
+  export type InsuranceClaimMode =
+  | 'INSURER_NETWORK'
+  | 'TRUSTED_REIMBURSEMENT'
+  | 'PRIVATE_BELOW_DEDUCTIBLE';
+
 export interface InsuranceClaim {
   id: string;
   workOrderId: string;
+  claimMode?: InsuranceClaimMode;
   insurerName: string;
   policyNumber: string;
   claimNumber: string;

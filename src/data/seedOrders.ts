@@ -447,7 +447,7 @@ export const INITIAL_ORDERS: WorkOrder[] = [
     organizationId: 'org-latoneria-cuenca',
     workflowMode: 'STAGE_PIPELINE',
     status: 'IN_PROGRESS',
-    stageName: 'Latonería',
+    stageName: 'Enderezada',
     asset: {
       id: 'asset-pcq3318',
       assetType: 'VEHICLE_LIGHT',

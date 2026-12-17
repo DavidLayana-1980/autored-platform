@@ -27,6 +27,7 @@ interface GarageDirectoryBookingViewProps {
   workshops: VerifiedWorkshopListing[];
   bookings: GarageBookingRequest[];
   onCreateBooking: (booking: GarageBookingRequest) => void;
+  referenceDate: Date | null;
 }
 
 function createBookingId(): string {
@@ -40,6 +41,7 @@ export const GarageDirectoryBookingView: React.FC<GarageDirectoryBookingViewProp
   workshops,
   bookings,
   onCreateBooking,
+  referenceDate,
 }) => {
   const activeVehicles = useMemo(() => vehicles.filter((v) => v.isActive), [vehicles]);
 
@@ -47,7 +49,9 @@ export const GarageDirectoryBookingView: React.FC<GarageDirectoryBookingViewProp
   const [cityFilter, setCityFilter] = useState('ALL');
   const [selectedWorkshop, setSelectedWorkshop] = useState<VerifiedWorkshopListing | null>(null);
   const [bookingAssetId, setBookingAssetId] = useState<string>(activeVehicles[0]?.assetId ?? '');
-  const [preferredDate, setPreferredDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [preferredDate, setPreferredDate] = useState('');
+  const defaultDate = referenceDate ? referenceDate.toISOString().slice(0, 10) : '';
+  const effectivePreferredDate = preferredDate || defaultDate;
   const [symptomNote, setSymptomNote] = useState('');
   const [generatedWhatsapp, setGeneratedWhatsapp] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -94,7 +98,7 @@ export const GarageDirectoryBookingView: React.FC<GarageDirectoryBookingViewProp
       workshopId: selectedWorkshop.id,
       workshopName: selectedWorkshop.tradeName,
       workshopCity: selectedWorkshop.city,
-      preferredDate,
+      preferredDate: effectivePreferredDate || new Date().toISOString().slice(0, 10),
       symptomNote: symptomNote.trim(),
       createdAt: new Date().toISOString(),
     };
@@ -141,7 +145,7 @@ export const GarageDirectoryBookingView: React.FC<GarageDirectoryBookingViewProp
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar por taller, sector o especialidad (ej. diésel, frenos, latonería)..."
+            placeholder="Buscar por taller, sector o especialidad (ej. diésel, frenos, enderezada)..."
             className="w-full min-h-[44px] pl-10 pr-3 rounded-lg border border-slate-300 bg-white text-sm"
           />
         </div>
@@ -205,7 +209,7 @@ export const GarageDirectoryBookingView: React.FC<GarageDirectoryBookingViewProp
                 </label>
                 <input
                   type="date"
-                  value={preferredDate}
+                  value={effectivePreferredDate}
                   onChange={(e) => setPreferredDate(e.target.value)}
                   className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono"
                 />

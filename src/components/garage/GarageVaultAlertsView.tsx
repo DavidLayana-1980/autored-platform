@@ -23,6 +23,7 @@ import type {
 } from '@/types/garage';
 import { DOCUMENT_TYPE_LABELS, getDocumentExpiryStatus } from '@/utils/ecuadorRtv';
 import { compressWorkshopImage } from '@/utils/imageCompression';
+import { formatNumberEc } from '@/utils/whatsapp';
 
 interface GarageVaultAlertsViewProps {
   vehicles: GarageVehicle[];
@@ -33,6 +34,7 @@ interface GarageVaultAlertsViewProps {
   onDeleteDocument: (docId: string) => void;
   onAddAlert: (alert: GarageAlert) => void;
   onToggleAlert: (alertId: string) => void;
+  referenceDate: Date | null;
 }
 
 const ALERT_TYPE_LABELS: Record<GarageAlertType, string> = {
@@ -61,6 +63,7 @@ export const GarageVaultAlertsView: React.FC<GarageVaultAlertsViewProps> = ({
   onDeleteDocument,
   onAddAlert,
   onToggleAlert,
+  referenceDate,
 }) => {
   const activeVehicles = useMemo(() => vehicles.filter((v) => v.isActive), [vehicles]);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -293,7 +296,7 @@ export const GarageVaultAlertsView: React.FC<GarageVaultAlertsViewProps> = ({
               <div className="divide-y divide-slate-100">
                 {filteredDocs.map((doc) => {
                   const vehicle = vehicleByAssetId.get(doc.assetId);
-                  const expiry = getDocumentExpiryStatus(doc.expiresOn);
+                  const expiry = getDocumentExpiryStatus(doc.expiresOn, referenceDate);
                   const expiryColor =
                     expiry.status === 'VENCIDO'
                       ? 'text-red-700 font-semibold'
@@ -447,7 +450,7 @@ export const GarageVaultAlertsView: React.FC<GarageVaultAlertsViewProps> = ({
             <div className="divide-y divide-slate-100">
               {filteredAlerts.map((alert) => {
                 const vehicle = vehicleByAssetId.get(alert.assetId);
-                const expiry = getDocumentExpiryStatus(alert.dueDate);
+                const expiry = getDocumentExpiryStatus(alert.dueDate, referenceDate);
                 const kmDiff =
                   alert.dueKm && vehicle ? alert.dueKm - vehicle.currentUsageReading : null;
 
@@ -494,8 +497,8 @@ export const GarageVaultAlertsView: React.FC<GarageVaultAlertsViewProps> = ({
                         {kmDiff !== null && (
                           <span className="font-mono">
                             {kmDiff <= 0
-                              ? `Vencido por ${Math.abs(kmDiff).toLocaleString('es-EC')} km`
-                              : `Faltan ${kmDiff.toLocaleString('es-EC')} km`}
+                             ? `Vencido por ${formatNumberEc(Math.abs(kmDiff))} km`
+                             : `Faltan ${formatNumberEc(kmDiff)} km`}
                           </span>
                         )}
                       </div>

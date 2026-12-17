@@ -12,6 +12,12 @@ export function formatPlateDisplay(input: string): string {
   return clean;
 }
 
+/** Formato numérico determinista (evita diferencias SSR/navegador de toLocaleString) */
+export function formatNumberEc(value?: number | null): string {
+  const numeric = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : 0;
+  return String(numeric).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
 export function formatUsd(amount?: number | null): string {
   const numeric = typeof amount === 'number' && Number.isFinite(amount) ? amount : 0;
   return `$${numeric.toFixed(2)}`;

@@ -13,7 +13,7 @@ CREATE TYPE workflow_mode AS ENUM (
   'EXPRESS',         -- Lubricadora, tecnicentro, vulcanizadora, lavadora
   'DIAGNOSTIC',      -- Mecánica general, diésel, electrónica, motos
   'BENCH_COMPONENT', -- Rectificadora, laboratorio inyección, turbos, ECUs (piezas sueltas)
-  'STAGE_PIPELINE'   -- Latonería y pintura, reconstrucciones largas
+  'STAGE_PIPELINE'   -- Enderezada y pintura, reconstrucciones largas
 );
 
 CREATE TYPE asset_type AS ENUM (

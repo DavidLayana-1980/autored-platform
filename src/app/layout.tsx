@@ -23,7 +23,7 @@ const ibmPlexMono = IBM_Plex_Mono({
 export const metadata: Metadata = {
   title: 'AutoRed — Plataforma Operativa Automotriz',
   description:
-    'Plataforma web/PWA para talleres automotrices, lubricadoras, especialistas y latonerías en Ecuador con historial vehicular, aprobación por WhatsApp y privacidad de 3 niveles.',
+    'Plataforma web/PWA para talleres automotrices, lubricadoras, especialistas y enderezadas en Ecuador con historial vehicular, aprobación por WhatsApp y privacidad de 3 niveles.',
 };
 
 export default function RootLayout({

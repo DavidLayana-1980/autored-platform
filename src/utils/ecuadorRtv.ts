@@ -1,4 +1,5 @@
-import type { GarageExpenseCategory, GarageDocumentType, GarageVehicle } from '@/types/garage';
+import type { GarageDocumentType, GarageExpenseCategory, GarageVehicle } from '@/types/garage';
+import { formatNumberEc } from '@/utils/whatsapp';
 
 export const ECUADOR_MONTH_NAMES: Record<number, string> = {
   1: 'Enero',
@@ -15,10 +16,6 @@ export const ECUADOR_MONTH_NAMES: Record<number, string> = {
   12: 'Diciembre',
 };
 
-/**
- * Calendario oficial de Matriculación y Revisión Técnica Vehicular (RTV) en Ecuador:
- * Último dígito de placa -> mes obligatorio (1=Febrero ... 9=Octubre, 0=Noviembre).
- */
 export const ECUADOR_RTV_MONTH_BY_DIGIT: Record<string, number> = {
   '1': 2,
   '2': 3,
@@ -64,7 +61,13 @@ export function getRtvMonthFromPlate(plate?: string): number | null {
   return ECUADOR_RTV_MONTH_BY_DIGIT[digit] ?? null;
 }
 
-export type RtvStatusKind = 'AL_DIA' | 'ESTE_MES' | 'PROXIMO_MES' | 'REZAGADO' | 'PENDIENTE' | 'SIN_PLACA';
+export type RtvStatusKind =
+  | 'AL_DIA'
+  | 'ESTE_MES'
+  | 'PROXIMO_MES'
+  | 'REZAGADO'
+  | 'PENDIENTE'
+  | 'SIN_PLACA';
 
 export interface RtvScheduleInfo {
   lastDigit: string | null;
@@ -77,12 +80,10 @@ export interface RtvScheduleInfo {
 export function getRtvScheduleForVehicle(
   plate?: string,
   rtvCompletedYear?: number,
-  referenceDate: Date = new Date()
+  referenceDate?: Date | null
 ): RtvScheduleInfo {
   const lastDigit = extractLastPlateDigit(plate);
   const monthNumber = getRtvMonthFromPlate(plate);
-  const currentYear = referenceDate.getFullYear();
-  const currentMonth = referenceDate.getMonth() + 1;
 
   if (!monthNumber || !lastDigit) {
     return {
@@ -95,6 +96,20 @@ export function getRtvScheduleForVehicle(
   }
 
   const monthName = ECUADOR_MONTH_NAMES[monthNumber];
+
+  // Durante el prerender SSR (sin referenceDate aún), devuelve estado determinista
+  if (!referenceDate) {
+    return {
+      lastDigit,
+      monthNumber,
+      monthName,
+      status: 'PENDIENTE',
+      label: `Toca en ${monthName} (dígito ${lastDigit})`,
+    };
+  }
+
+  const currentYear = referenceDate.getFullYear();
+  const currentMonth = referenceDate.getMonth() + 1;
 
   if (rtvCompletedYear && rtvCompletedYear >= currentYear) {
     return {
@@ -153,10 +168,13 @@ export interface ExpiryStatusInfo {
 
 export function getDocumentExpiryStatus(
   expiresOn?: string,
-  referenceDate: Date = new Date()
+  referenceDate?: Date | null
 ): ExpiryStatusInfo {
   if (!expiresOn) {
     return { daysLeft: null, status: 'SIN_FECHA', label: 'Sin caducidad' };
+  }
+  if (!referenceDate) {
+    return { daysLeft: null, status: 'OK', label: `Vence ${expiresOn}` };
   }
   const target = new Date(`${expiresOn}T23:59:59`);
   if (Number.isNaN(target.getTime())) {
@@ -174,10 +192,6 @@ export function getDocumentExpiryStatus(
   return { daysLeft, status: 'OK', label: `Vigente (${daysLeft} d)` };
 }
 
-/**
- * Construye mensaje de solicitud de cita desde AutoRed Garage hacia un taller de la red.
- * Regla de privacidad: solo comparte datos del vehículo y el síntoma; jamás gastos ni bóveda.
- */
 export function buildGarageBookingWhatsappMessage(params: {
   ownerName: string;
   workshopName: string;
@@ -191,7 +205,7 @@ export function buildGarageBookingWhatsappMessage(params: {
     `Soy ${params.ownerName} y quisiera agendar una revisión para mi vehículo:`,
     `• Vehículo: ${params.vehicle.brand} ${params.vehicle.model} ${params.vehicle.year}`,
     `• Placa: ${params.vehicle.plateDisplay}`,
-    `• Lectura actual: ${params.vehicle.currentUsageReading.toLocaleString('es-EC')} ${unitLabel}`,
+    `• Lectura actual: ${formatNumberEc(params.vehicle.currentUsageReading)} ${unitLabel}`,
     `• Fecha sugerida: ${params.preferredDate}`,
     `• Motivo / síntoma: ${params.symptomNote}`,
     `• Pasaporte técnico (sin costos internos): https://autored.ec/p/${params.vehicle.passportToken}`,

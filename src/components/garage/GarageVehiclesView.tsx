@@ -27,7 +27,7 @@ import {
   getRtvMonthFromPlate,
   getRtvScheduleForVehicle,
 } from '@/utils/ecuadorRtv';
-import { formatPlateDisplay, formatUsd, normalizePlate } from '@/utils/whatsapp';
+import { formatNumberEc, formatPlateDisplay, formatUsd, normalizePlate } from '@/utils/whatsapp';
 
 interface GarageVehiclesViewProps {
   vehicles: GarageVehicle[];
@@ -40,6 +40,7 @@ interface GarageVehiclesViewProps {
     section: 'EXPENSES' | 'VAULT' | 'PASSPORT' | 'DIRECTORY',
     assetId: string
   ) => void;
+  referenceDate: Date | null;
 }
 
 const ASSET_TYPE_LABELS: Record<Exclude<AssetType, 'STANDALONE_PART'>, string> = {
@@ -61,6 +62,7 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
   onAddVehicle,
   onUpdateVehicle,
   onJumpToSection,
+  referenceDate,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -75,7 +77,7 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
   const [vin, setVin] = useState('');
   const [brand, setBrand] = useState('');
   const [model, setModel] = useState('');
-  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [year, setYear] = useState('');
   const [fuelType, setFuelType] = useState('Gasolina');
   const [color, setColor] = useState('');
   const [usageUnit, setUsageUnit] = useState<UsageUnit>('KM');
@@ -107,8 +109,7 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
   );
 
   const detectedRtvMonth = getRtvMonthFromPlate(plate);
-  const currentYear = new Date().getFullYear();
-
+  const currentYear = referenceDate ? referenceDate.getFullYear() : 2026;
   const handleCreateVehicle = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPlate = normalizePlate(plate);
@@ -434,7 +435,7 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {visibleVehicles.map((vehicle) => {
-            const rtv = getRtvScheduleForVehicle(vehicle.plateDisplay, vehicle.rtvCompletedYear);
+            const rtv = getRtvScheduleForVehicle(vehicle.plateDisplay, vehicle.rtvCompletedYear, referenceDate);
             const vehicleExpenses = expenses
               .filter((e) => e.assetId === vehicle.assetId)
               .reduce((sum, e) => sum + e.amount, 0);
@@ -542,7 +543,7 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
                         </div>
                       ) : (
                         <p className="text-base font-mono font-bold text-slate-950 tabular-nums mt-1">
-                          {vehicle.currentUsageReading.toLocaleString('es-EC')} {unitLabel}
+                          {formatNumberEc(vehicle.currentUsageReading)} {unitLabel}
                         </p>
                       )}
 
@@ -553,8 +554,8 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
                           }`}
                         >
                           {remainingToService <= 0
-                            ? `Servicio vencido hace ${Math.abs(remainingToService).toLocaleString('es-EC')} ${unitLabel}`
-                            : `Próximo servicio en ${remainingToService.toLocaleString('es-EC')} ${unitLabel}`}
+                            ? `Servicio vencido hace ${formatNumberEc(Math.abs(remainingToService))} ${unitLabel}`
+                            : `Próximo servicio en ${formatNumberEc(remainingToService)} ${unitLabel}`}
                         </p>
                       )}
                     </div>

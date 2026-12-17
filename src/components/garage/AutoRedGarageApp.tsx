@@ -69,6 +69,7 @@ export const AutoRedGarageApp: React.FC = () => {
 
   const [section, setSection] = useState<GarageSection>('VEHICLES');
   const [selectedAssetId, setSelectedAssetId] = useState<string>('ALL');
+  const [clientNow, setClientNow] = useState<Date | null>(null);
   const hydratedRef = useRef(false);
 
   // Hidratación SSR-safe en cliente (sin disparar cascading renders)
@@ -76,6 +77,7 @@ export const AutoRedGarageApp: React.FC = () => {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
+      setClientNow(new Date());
       try {
         const raw = localStorage.getItem(GARAGE_STORAGE_KEY);
         if (raw) {
@@ -277,6 +279,7 @@ export const AutoRedGarageApp: React.FC = () => {
         {section === 'VEHICLES' && (
           <GarageVehiclesView
             vehicles={vehicles}
+            referenceDate={clientNow}
             expenses={expenses}
             alerts={alerts}
             workshopOrders={workshopOrders}
@@ -294,6 +297,7 @@ export const AutoRedGarageApp: React.FC = () => {
         {section === 'EXPENSES' && (
           <GarageExpensesView
             vehicles={vehicles}
+            referenceDate={clientNow}
             selectedAssetId={selectedAssetId}
             expenses={expenses}
             onAddExpense={(expense) => setExpenses((prev) => [expense, ...prev])}
@@ -304,6 +308,7 @@ export const AutoRedGarageApp: React.FC = () => {
         {section === 'VAULT' && (
           <GarageVaultAlertsView
             vehicles={vehicles}
+            referenceDate={clientNow}
             selectedAssetId={selectedAssetId}
             documents={documents}
             alerts={alerts}
@@ -332,6 +337,7 @@ export const AutoRedGarageApp: React.FC = () => {
           <GarageDirectoryBookingView
             owner={owner}
             vehicles={vehicles}
+            referenceDate={clientNow}
             selectedAssetId={selectedAssetId}
             workshops={VERIFIED_DIRECTORY_WORKSHOPS}
             bookings={bookings}
