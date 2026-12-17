@@ -12,8 +12,9 @@ export function formatPlateDisplay(input: string): string {
   return clean;
 }
 
-export function formatUsd(amount: number): string {
-  return `$${amount.toFixed(2)}`;
+export function formatUsd(amount?: number | null): string {
+  const numeric = typeof amount === 'number' && Number.isFinite(amount) ? amount : 0;
+  return `$${numeric.toFixed(2)}`;
 }
 
 export function buildClientApprovalMessage(order: WorkOrder, workshopName: string): string {
