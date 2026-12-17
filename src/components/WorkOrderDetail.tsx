@@ -13,6 +13,7 @@ import {
   FileText,
   Lock,
   MessageSquare,
+  Package,
   Plus,
   Printer,
   Send,
@@ -20,11 +21,14 @@ import {
   Trash2,
   Wrench,
 } from 'lucide-react';
+import { InsuranceClaimPanel } from '@/components/InsuranceClaimPanel';
+import { VoiceDiagnosisPanel } from '@/components/VoiceDiagnosisPanel';
 import {
   ORDER_STATUS_LABELS,
   PART_ORIGIN_META,
   PAYMENT_METHOD_LABELS,
 } from '@/data/presets';
+import { InventoryItemWithWarehouse } from '@/data/seedExtended';
 import {
   CommercialLineItem,
   PartOrigin,
@@ -35,6 +39,7 @@ import {
   WorkOrderStatus,
   WorkshopProfile,
 } from '@/types/autored';
+import { InsuranceClaim } from '@/types/autored-extended';
 import { compressWorkshopImage } from '@/utils/imageCompression';
 import {
   buildClientApprovalMessage,
@@ -45,14 +50,18 @@ import {
 interface WorkOrderDetailProps {
   order: WorkOrder;
   profile: WorkshopProfile;
+  inventoryItems: InventoryItemWithWarehouse[];
+  insuranceClaim?: InsuranceClaim;
   onBack: () => void;
   onUpdateOrder: (updated: WorkOrder) => void;
+  onAddInventoryPartToOrder: (orderId: string, item: InventoryItemWithWarehouse) => void;
+  onSaveInsuranceClaim: (claim: InsuranceClaim) => void;
   onOpenClientPreview: (orderId: string) => void;
   onOpenPassportPreview: (orderId: string) => void;
   onOpenPartnerGuestPreview: (orderId: string, subOrderId: string) => void;
 }
 
-type DetailTab = 'TECHNICAL' | 'COMMERCIAL' | 'SUBORDERS' | 'INTERNAL';
+type DetailTab = 'TECHNICAL' | 'COMMERCIAL' | 'SUBORDERS' | 'INSURANCE' | 'INTERNAL';
 
 const STATUS_SEQUENCE: WorkOrderStatus[] = [
   'RECEIVED',
@@ -72,8 +81,12 @@ const TRAFFIC_OPTIONS: Array<{ value: TrafficLight; label: string; activeClass: 
 export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   order,
   profile,
+  inventoryItems,
+  insuranceClaim,
   onBack,
   onUpdateOrder,
+  onAddInventoryPartToOrder,
+  onSaveInsuranceClaim,
   onOpenClientPreview,
   onOpenPassportPreview,
   onOpenPartnerGuestPreview,
@@ -85,7 +98,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
 
   const [newLineDesc, setNewLineDesc] = useState('');
   const [newLineType, setNewLineType] = useState<'LABOR' | 'PART' | 'SUBCONTRACT_RESALE'>('PART');
-  const [newPartOrigin, setNewPartOrigin] = useState<PartOrigin>('WORKSHOP_STOCK');
+  const [newPartOrigin, setNewPartOrigin] = useState<PartOrigin>('THIRD_PARTY_BOUGHT');
   const [newLinePrice, setNewLinePrice] = useState('');
   const [newLineWarranty, setNewLineWarranty] = useState('6');
 
@@ -274,6 +287,11 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
       label: `Subórdenes (${order.subOrders.length})`,
       visible: profile.capabilities.subOrders || order.subOrders.length > 0,
     },
+    {
+      id: 'INSURANCE',
+      label: insuranceClaim ? 'Aseguradora (Activo)' : 'Aseguradora',
+      visible: profile.capabilities.stagePipeline || Boolean(insuranceClaim) || order.workflowMode === 'STAGE_PIPELINE',
+    },
     { id: 'INTERNAL', label: 'Interno Taller', visible: true },
   ];
 
@@ -336,6 +354,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         </div>
       </div>
 
+      {/* Estado o Etapas */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-600">
@@ -355,7 +374,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 key={stage}
                 type="button"
                 onClick={() => handleStageChange(stage)}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap ${
                   order.stageName === stage
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-400'
@@ -372,7 +391,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 key={st}
                 type="button"
                 onClick={() => handleStatusChange(st)}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap ${
                   order.status === st
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-400'
@@ -385,6 +404,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         )}
       </div>
 
+      {/* Pestañas de Capas */}
       <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
         {tabs
           .filter((t) => t.visible)
@@ -404,6 +424,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
           ))}
       </div>
 
+      {/* TAB 1: CAPA TÉCNICA + VOZ */}
       {activeTab === 'TECHNICAL' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 space-y-5">
@@ -411,7 +432,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               <div>
                 <h2 className="text-base font-bold text-slate-900">Registro Técnico (Capa 1)</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Visible en el Pasaporte Vehicular del propietario · Cero datos de precios o costos.
+                  Visible en el Pasaporte Vehicular · Cero precios ni costos internos.
                 </p>
               </div>
               <div>
@@ -422,23 +443,31 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   {order.technical.customerComplaint}
                 </p>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Diagnóstico técnico y códigos DTC
-                </label>
-                <textarea
-                  rows={3}
-                  value={order.technical.technicalDiagnosis}
-                  onChange={(e) =>
-                    onUpdateOrder({
-                      ...order,
-                      technical: { ...order.technical, technicalDiagnosis: e.target.value },
-                    })
-                  }
-                  placeholder="Describe hallazgos técnicos, medidas o códigos OBD2..."
-                  className="w-full p-3 rounded-lg border border-slate-300 text-sm focus:outline-none focus:border-blue-600"
-                />
-              </div>
+
+              <VoiceDiagnosisPanel
+                currentDiagnosis={order.technical.technicalDiagnosis}
+                currentDtcCodes={order.technical.dtcCodes}
+                onApplyDiagnosis={(diagnosisText, dtcCodes) =>
+                  onUpdateOrder({
+                    ...order,
+                    updatedAt: new Date().toISOString(),
+                    technical: {
+                      ...order.technical,
+                      technicalDiagnosis: diagnosisText,
+                      dtcCodes,
+                    },
+                  })
+                }
+              />
+
+              {order.technical.dtcCodes.length > 0 && (
+                <p className="text-xs text-slate-600">
+                  Códigos OBD2 registrados:{' '}
+                  <strong className="font-mono text-red-700">
+                    {order.technical.dtcCodes.join(' · ')}
+                  </strong>
+                </p>
+              )}
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -468,7 +497,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                           key={opt.value}
                           type="button"
                           onClick={() => handleChecklistToggle(item.id, opt.value)}
-                          className={`min-h-[40px] px-3 py-1 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap ${
+                          className={`min-h-[40px] px-3 py-1 rounded-md border text-xs font-semibold whitespace-nowrap ${
                             item.condition === opt.value
                               ? opt.activeClass
                               : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -484,12 +513,12 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-5 space-y-4">
+          <div className="lg:col-span-5">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-base font-bold text-slate-900">Fotos de Evidencia</h3>
-                  <p className="text-xs text-slate-500">Comprimidas automáticamente en navegador</p>
+                  <p className="text-xs text-slate-500">Compresión local automática</p>
                 </div>
                 <input
                   ref={fileRef}
@@ -509,10 +538,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   {compressing ? 'Comprimiendo...' : 'Agregar foto'}
                 </button>
               </div>
-
               {order.technical.photos.length === 0 ? (
                 <div className="border border-dashed border-slate-300 rounded-lg p-6 text-center text-sm text-slate-500">
-                  Aún no hay fotos de respaldo en esta orden. Sube una foto para probar la compresión local.
+                  Sin fotos todavía. Sube una imagen desde cámara o galería.
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -540,6 +568,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         </div>
       )}
 
+      {/* TAB 2: PRESUPUESTO, STOCK KARDEX Y CAJA */}
       {activeTab === 'COMMERCIAL' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-8 space-y-5">
@@ -550,7 +579,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                     Presupuesto al Cliente (Capa 2A)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Muestra origen del repuesto y garantía · Nunca expone tarifas de subcontratación.
+                    Repuestos de bodega descuentan Kardex al aprobar; terceros y cliente no descuadran stock.
                   </p>
                 </div>
                 <button
@@ -560,12 +589,8 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   }
                   className="min-h-[40px] px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-semibold hover:bg-emerald-100 flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  {copiedId === 'wa-client' ? (
-                    <Check className="w-4 h-4" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                  {copiedId === 'wa-client' ? 'Mensaje WhatsApp copiado' : 'Copiar texto WhatsApp'}
+                  {copiedId === 'wa-client' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  {copiedId === 'wa-client' ? 'Copiado WhatsApp' : 'Copiar WhatsApp'}
                 </button>
               </div>
 
@@ -591,7 +616,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                         <span>
                           {line.warrantyMonths > 0
                             ? `Garantía ${line.warrantyMonths} meses`
-                            : 'Sin garantía sobre pieza'}
+                            : 'Sin garantía pieza'}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span
@@ -607,7 +632,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                             ? 'Aprobado'
                             : line.approvalState === 'REJECTED'
                               ? 'Rechazado'
-                              : 'Pendiente aprobación'}
+                              : 'Pendiente'}
                         </span>
                       </div>
                     </div>
@@ -628,17 +653,44 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 ))}
               </div>
 
-              <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 space-y-3">
-                <p className="text-xs font-semibold text-slate-700">Agregar en 1 toque desde catálogo</p>
+              {/* Despachar repuesto desde bodega (Stock Taller -> Kardex) */}
+              <div className="px-5 py-4 bg-blue-50/40 border-t border-slate-200 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-blue-700" />
+                  Despachar desde bodega propia (descuenta Kardex al instante)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {inventoryItems
+                    .filter((i) => i.stockOnHand > 0)
+                    .map((inv) => (
+                      <button
+                        key={inv.id}
+                        type="button"
+                        onClick={() => onAddInventoryPartToOrder(order.id, inv)}
+                        className="min-h-[38px] px-3 py-1 rounded-lg bg-white border border-blue-200 text-xs font-medium text-slate-800 hover:border-blue-600 flex items-center gap-1.5"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-blue-700" />
+                        <span>{inv.name}</span>
+                        <span className="font-mono text-slate-500 tabular-nums">
+                          ({inv.stockOnHand} {inv.unit}) · {formatUsd(inv.salePrice)}
+                        </span>
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              {/* Catálogo rápido de servicios */}
+              <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-700">Servicios rápidos del perfil</p>
                 <div className="flex flex-wrap gap-2">
                   {profile.quickCatalog.map((item) => (
                     <button
                       key={item.code}
                       type="button"
                       onClick={() => handleAddQuickCatalog(item.code)}
-                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-800 hover:border-blue-600 flex items-center gap-1.5"
+                      className="min-h-[38px] px-3 py-1 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-800 hover:border-slate-500 flex items-center gap-1.5"
                     >
-                      <Plus className="w-3.5 h-3.5 text-blue-700" />
+                      <Plus className="w-3.5 h-3.5 text-slate-600" />
                       <span>{item.label}</span>
                       <span className="font-mono text-slate-500 tabular-nums">
                         {formatUsd(item.defaultPrice)}
@@ -648,12 +700,13 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 </div>
               </div>
 
+              {/* Ítem manual o repuesto traído por cliente */}
               <form
                 onSubmit={handleAddCustomLine}
                 className="px-5 py-4 border-t border-slate-200 space-y-3"
               >
                 <p className="text-xs font-semibold text-slate-700">
-                  Agregar ítem manual o repuesto traído por el cliente
+                  Agregar ítem manual, repuesto externo o traído por el cliente
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                   <input
@@ -661,7 +714,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                     value={newLineDesc}
                     onChange={(e) => setNewLineDesc(e.target.value)}
                     placeholder="Descripción del trabajo o repuesto..."
-                    className="sm:col-span-5 min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm focus:outline-none focus:border-blue-600"
+                    className="sm:col-span-5 min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
                   />
                   <select
                     value={newLineType}
@@ -693,7 +746,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
 
                 {newLineType === 'PART' && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <span className="text-xs text-slate-600">Origen del repuesto:</span>
+                    <span className="text-xs text-slate-600">Origen:</span>
                     {(
                       ['WORKSHOP_STOCK', 'THIRD_PARTY_BOUGHT', 'CUSTOMER_SUPPLIED'] as PartOrigin[]
                     ).map((origin) => (
@@ -704,7 +757,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                           setNewPartOrigin(origin);
                           if (origin === 'CUSTOMER_SUPPLIED') setNewLineWarranty('0');
                         }}
-                        className={`min-h-[36px] px-3 py-1 rounded-md border text-xs font-semibold transition-colors ${
+                        className={`min-h-[36px] px-3 py-1 rounded-md border text-xs font-semibold ${
                           newPartOrigin === origin
                             ? origin === 'CUSTOMER_SUPPLIED'
                               ? 'bg-amber-600 text-white border-amber-600'
@@ -715,26 +768,13 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                         {PART_ORIGIN_META[origin].shortLabel}
                       </button>
                     ))}
-                    {newPartOrigin !== 'CUSTOMER_SUPPLIED' && (
-                      <label className="flex items-center gap-1.5 text-xs text-slate-600 ml-auto">
-                        Garantía (meses):
-                        <input
-                          type="number"
-                          min={0}
-                          max={36}
-                          value={newLineWarranty}
-                          onChange={(e) => setNewLineWarranty(e.target.value)}
-                          className="w-16 min-h-[34px] px-2 rounded border border-slate-300 font-mono text-xs tabular-nums"
-                        />
-                      </label>
-                    )}
                   </div>
                 )}
               </form>
             </div>
           </div>
 
-          <div className="lg:col-span-4 space-y-4">
+          <div className="lg:col-span-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
               <h3 className="text-base font-bold text-slate-900">Caja y Cobros</h3>
               <div className="space-y-2 text-sm">
@@ -747,7 +787,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   <span className="font-mono tabular-nums">{formatUsd(approvedTotal)}</span>
                 </div>
                 <div className="flex justify-between text-emerald-700">
-                  <span>Abonado / Pagado</span>
+                  <span>Cobrado</span>
                   <span className="font-mono tabular-nums">-{formatUsd(totalPaid)}</span>
                 </div>
                 <div className="flex justify-between text-base font-bold text-slate-900 pt-2 border-t border-slate-200">
@@ -758,7 +798,6 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
 
               {order.payments.length > 0 && (
                 <div className="pt-3 border-t border-slate-100 space-y-2">
-                  <p className="text-xs font-semibold text-slate-600">Pagos registrados</p>
                   {order.payments.map((p) => (
                     <div key={p.id} className="flex items-center justify-between text-xs">
                       <div>
@@ -774,7 +813,6 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               )}
 
               <form onSubmit={handleRegisterPayment} className="pt-3 border-t border-slate-200 space-y-2.5">
-                <p className="text-xs font-semibold text-slate-700">Registrar abono o pago</p>
                 <select
                   value={payMethod}
                   onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
@@ -811,25 +849,20 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 </button>
               </form>
 
-              <div className="pt-3 border-t border-slate-200 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-700">Documento comercial</span>
-                  <span className="text-slate-500">SRI desacoplado</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center justify-center gap-2"
-                >
-                  <Printer className="w-4 h-4" />
-                  Imprimir Recibo / Proforma PDF
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center justify-center gap-2"
+              >
+                <Printer className="w-4 h-4" />
+                Imprimir Proforma / Recibo
+              </button>
             </div>
           </div>
         </div>
       )}
 
+      {/* TAB 3: SUBÓRDENES */}
       {activeTab === 'SUBORDERS' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 space-y-4">
@@ -837,8 +870,8 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
                 <Wrench className="w-7 h-7 text-slate-400 mx-auto mb-2" />
                 <p className="text-sm font-semibold text-slate-900">Sin derivaciones activas</p>
-                <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-                  Deriva trabajos a rectificadoras, laboratorios diésel o electrónicos mediante Guest Link sin que tengan cuenta en AutoRed.
+                <p className="text-xs text-slate-500 mt-1">
+                  Crea un Guest Link aquí o deriva directo desde el Directorio Verificado.
                 </p>
               </div>
             ) : (
@@ -846,64 +879,53 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 <div key={sub.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span className="font-semibold text-slate-900">{sub.partnerName}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {sub.status === 'READY'
-                            ? 'Listo para retiro'
-                            : sub.status === 'IN_PROGRESS'
-                              ? 'En proceso'
-                              : sub.status === 'SETTLED'
-                                ? 'Liquidado'
-                                : 'Enviado por Guest Link'}
-                        </span>
-                      </div>
+                      <p className="text-xs text-slate-500">
+                        <strong className="text-slate-900">{sub.partnerName}</strong> ·{' '}
+                        {sub.status === 'READY' ? 'Listo para retiro' : 'En proceso'}
+                      </p>
                       <h3 className="text-base font-bold text-slate-900 mt-1">
                         {sub.componentDescription}
                       </h3>
                     </div>
                     <div className="text-right">
-                      <p className="text-[11px] text-slate-500">Costo inter-taller (oculto al cliente)</p>
+                      <p className="text-[11px] text-slate-500">Costo inter-taller (privado)</p>
                       <p className="text-lg font-mono font-bold text-slate-900 tabular-nums">
                         {sub.partnerCost !== null ? formatUsd(sub.partnerCost) : 'Por cotizar'}
                       </p>
                     </div>
                   </div>
-
                   <p className="text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3">
                     {sub.technicalBrief}
                   </p>
-
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                  <div className="text-xs text-slate-600 flex items-center gap-1.5">
                     {sub.hideCustomerIdentity ? (
-                      <span className="flex items-center gap-1.5 text-blue-800 font-medium">
-                        <EyeOff className="w-3.5 h-3.5" />
-                        Identidad del cliente final oculta para {sub.partnerName}
-                      </span>
+                      <>
+                        <EyeOff className="w-3.5 h-3.5 text-blue-700" />
+                        <span className="text-blue-800 font-medium">
+                          Identidad del cliente final oculta
+                        </span>
+                      </>
                     ) : (
-                      <span className="flex items-center gap-1.5 text-slate-600">
+                      <>
                         <Eye className="w-3.5 h-3.5" />
-                        Datos del cliente visibles al especialista
-                      </span>
+                        <span>Datos del cliente visibles al especialista</span>
+                      </>
                     )}
                   </div>
-
                   {sub.partnerReport && (
                     <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-950">
-                      <p className="font-semibold mb-0.5">Reporte recibido del especialista:</p>
+                      <p className="font-semibold mb-0.5">Reporte del especialista:</p>
                       <p>{sub.partnerReport}</p>
                     </div>
                   )}
-
-                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
                     <button
                       type="button"
                       onClick={() => onOpenPartnerGuestPreview(order.id, sub.id)}
-                      className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      Abrir Vista Taller B (Guest Link)
+                      Abrir Guest Link (Taller B)
                     </button>
                     <button
                       type="button"
@@ -913,14 +935,10 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                           `sub-${sub.id}`
                         )
                       }
-                      className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 flex items-center gap-1.5"
                     >
-                      {copiedId === `sub-${sub.id}` ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      {copiedId === `sub-${sub.id}` ? 'Copiado para WhatsApp' : 'Copiar WhatsApp Taller B'}
+                      {copiedId === `sub-${sub.id}` ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedId === `sub-${sub.id}` ? 'Copiado' : 'Copiar WhatsApp'}
                     </button>
                   </div>
                 </div>
@@ -928,140 +946,99 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
             )}
           </div>
 
-          <div className="lg:col-span-5">
-            <form
-              onSubmit={handleCreateSubOrder}
-              className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          <form
+            onSubmit={handleCreateSubOrder}
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4 self-start"
+          >
+            <h3 className="text-base font-bold text-slate-900">Nueva Derivación (Guest Link)</h3>
+            <input
+              type="text"
+              value={partnerName}
+              onChange={(e) => setPartnerName(e.target.value)}
+              placeholder="Especialista / Taller B"
+              className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
+              required
+            />
+            <input
+              type="tel"
+              value={partnerPhone}
+              onChange={(e) => setPartnerPhone(e.target.value)}
+              placeholder="WhatsApp especialista"
+              className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono"
+            />
+            <input
+              type="text"
+              value={subComponent}
+              onChange={(e) => setSubComponent(e.target.value)}
+              placeholder="Pieza o trabajo derivado"
+              className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
+              required
+            />
+            <textarea
+              rows={2}
+              value={subBrief}
+              onChange={(e) => setSubBrief(e.target.value)}
+              placeholder="Instrucción técnica..."
+              className="w-full p-3 rounded-lg border border-slate-300 text-sm"
+            />
+            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hideCustomer}
+                onChange={(e) => setHideCustomer(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-blue-700"
+              />
+              <span className="text-xs text-slate-700">
+                <strong>Proteger cliente final:</strong> ocultar nombre y WhatsApp al especialista.
+              </span>
+            </label>
+            <button
+              type="submit"
+              className="w-full min-h-[46px] rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 flex items-center justify-center gap-2"
             >
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Nueva Derivación (Guest Link)</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  El especialista recibe un enlace directo por WhatsApp sin crear cuenta.
-                </p>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Especialista / Taller B
-                </label>
-                <input
-                  type="text"
-                  value={partnerName}
-                  onChange={(e) => setPartnerName(e.target.value)}
-                  placeholder="Ej. Rectificadora Quitumbe / Eléctrico Morales"
-                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  WhatsApp del especialista
-                </label>
-                <input
-                  type="tel"
-                  value={partnerPhone}
-                  onChange={(e) => setPartnerPhone(e.target.value)}
-                  placeholder="099 887 6655"
-                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Pieza o trabajo derivado
-                </label>
-                <input
-                  type="text"
-                  value={subComponent}
-                  onChange={(e) => setSubComponent(e.target.value)}
-                  placeholder="Ej. Cepillado y prueba hidrostática de culata"
-                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Instrucción técnica
-                </label>
-                <textarea
-                  rows={3}
-                  value={subBrief}
-                  onChange={(e) => setSubBrief(e.target.value)}
-                  placeholder="Detalle técnico, tolerancias o falla reportada..."
-                  className="w-full p-3 rounded-lg border border-slate-300 text-sm"
-                />
-              </div>
-              <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={hideCustomer}
-                  onChange={(e) => setHideCustomer(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-blue-700"
-                />
-                <span className="text-xs text-slate-700 leading-relaxed">
-                  <strong>Proteger identidad del cliente final:</strong> ocultar nombre y WhatsApp del dueño para evitar puenteo comercial.
-                </span>
-              </label>
-              <button
-                type="submit"
-                className="w-full min-h-[46px] rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 flex items-center justify-center gap-2"
-              >
-                <Send className="w-4 h-4" />
-                Generar Suborden y Guest Link
-              </button>
-            </form>
-          </div>
+              <Send className="w-4 h-4" />
+              Generar Suborden
+            </button>
+          </form>
         </div>
       )}
 
+      {/* TAB 4: ASEGURADORA */}
+      {activeTab === 'INSURANCE' && (
+        <InsuranceClaimPanel
+          workOrderId={order.id}
+          claim={insuranceClaim}
+          onSaveClaim={onSaveInsuranceClaim}
+        />
+      )}
+
+      {/* TAB 5: CAPA 3 INTERNO */}
       {activeTab === 'INTERNAL' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="flex items-center gap-2 text-slate-900">
+            <div className="flex items-center gap-2">
               <Lock className="w-4 h-4 text-slate-600" />
-              <h3 className="text-base font-bold">Márgenes Internos (Capa 3)</h3>
+              <h3 className="text-base font-bold text-slate-900">Márgenes Internos (Capa 3)</h3>
             </div>
-            <p className="text-xs text-slate-500">
-              Aislado por Row-Level Security al taller propietario. Nunca se expone al cliente ni a especialistas externos.
-            </p>
-            <div className="space-y-2.5 text-sm pt-2">
+            <div className="space-y-2 text-sm">
               <div className="flex justify-between text-slate-700">
-                <span>Venta aprobada al cliente</span>
+                <span>Venta aprobada</span>
                 <span className="font-mono font-semibold tabular-nums">{formatUsd(approvedTotal)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>Costo real de repuestos</span>
+                <span>Costo real repuestos</span>
                 <span className="font-mono tabular-nums">
                   -{formatUsd(order.internalLedger.partsActualCost)}
                 </span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>Costos inter-taller (subórdenes)</span>
+                <span>Subórdenes inter-taller</span>
                 <span className="font-mono tabular-nums">-{formatUsd(totalSubOrderCosts)}</span>
               </div>
               <div className="flex justify-between text-base font-bold text-emerald-700 pt-2 border-t border-slate-200">
                 <span>Margen bruto estimado</span>
                 <span className="font-mono tabular-nums">{formatUsd(estimatedMargin)}</span>
               </div>
-            </div>
-
-            <div className="pt-2 border-t border-slate-100">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Ajustar costo real de repuestos (USD)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={order.internalLedger.partsActualCost}
-                onChange={(e) =>
-                  onUpdateOrder({
-                    ...order,
-                    internalLedger: {
-                      ...order.internalLedger,
-                      partsActualCost: Math.max(0, Number(e.target.value) || 0),
-                    },
-                  })
-                }
-                className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
-              />
             </div>
           </div>
 
@@ -1070,40 +1047,30 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               <FileText className="w-4 h-4 text-slate-600" />
               <h3 className="text-base font-bold text-slate-900">Notas Privadas y Proveedores</h3>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Notas internas del equipo
-              </label>
-              <textarea
-                rows={3}
-                value={order.internalLedger.privateNotes}
-                onChange={(e) =>
-                  onUpdateOrder({
-                    ...order,
-                    internalLedger: { ...order.internalLedger, privateNotes: e.target.value },
-                  })
-                }
-                placeholder="Observaciones internas de margen, tiempos o acuerdos..."
-                className="w-full p-3 rounded-lg border border-slate-300 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Referencias de compra / almacén de repuestos
-              </label>
-              <textarea
-                rows={2}
-                value={order.internalLedger.supplierNotes}
-                onChange={(e) =>
-                  onUpdateOrder({
-                    ...order,
-                    internalLedger: { ...order.internalLedger, supplierNotes: e.target.value },
-                  })
-                }
-                placeholder="Ej. Comprado en Av. 10 de Agosto, factura #001-234..."
-                className="w-full p-3 rounded-lg border border-slate-300 text-sm"
-              />
-            </div>
+            <textarea
+              rows={3}
+              value={order.internalLedger.privateNotes}
+              onChange={(e) =>
+                onUpdateOrder({
+                  ...order,
+                  internalLedger: { ...order.internalLedger, privateNotes: e.target.value },
+                })
+              }
+              placeholder="Notas internas del taller..."
+              className="w-full p-3 rounded-lg border border-slate-300 text-sm"
+            />
+            <textarea
+              rows={2}
+              value={order.internalLedger.supplierNotes}
+              onChange={(e) =>
+                onUpdateOrder({
+                  ...order,
+                  internalLedger: { ...order.internalLedger, supplierNotes: e.target.value },
+                })
+              }
+              placeholder="Referencias de compra / proveedores..."
+              className="w-full p-3 rounded-lg border border-slate-300 text-sm"
+            />
           </div>
         </div>
       )}
