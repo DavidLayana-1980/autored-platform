@@ -6,6 +6,10 @@ import { INITIAL_WAREHOUSES, InventoryItemWithWarehouse } from '@/data/seedExten
 import { InventoryMovement } from '@/types/autored-extended';
 import { formatUsd } from '@/utils/whatsapp';
 
+function createInventoryItemId(): string {
+  return `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
 interface InventoryViewProps {
   items: InventoryItemWithWarehouse[];
   movements: InventoryMovement[];
@@ -74,7 +78,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     e.preventDefault();
     if (!sku.trim() || !name.trim()) return;
     onAddItem({
-      id: `inv-${Date.now()}`,
+      id: createInventoryItemId(),
       sku: sku.trim().toUpperCase(),
       name: name.trim(),
       category,
@@ -91,6 +95,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setSku('');
     setName('');
     setBrand('');
+    setStockOnHand('4');
+    setMinStockAlert('2');
     setAverageCost('');
     setSalePrice('');
     setShowNewForm(false);
@@ -120,7 +126,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div>
           <h1 className="text-2xl font-bold text-slate-950">Inventario, Bodegas y Kardex</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Solo descuenta stock en líneas marcadas como <strong>Repuesto del taller</strong>; los repuestos de terceros o traídos por el cliente jamás descuadran tu inventario.
+            Solo descuenta stock en líneas marcadas como <strong>Repuesto del taller</strong>; los
+            repuestos de terceros o traídos por el cliente jamás descuadran tu inventario.
           </p>
         </div>
         <button
@@ -168,7 +175,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
         >
           <h2 className="text-base font-bold text-slate-900">Registrar Repuesto en Bodega</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <input
               type="text"
               value={sku}
@@ -185,12 +192,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               className="sm:col-span-2 min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
               required
             />
+            <input
+              type="text"
+              value={brand}
+              onChange={(e) => setBrand(e.target.value)}
+              placeholder="Marca (ej. Bosch)"
+              className="min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
+            />
           </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
             <select
               value={warehouse}
               onChange={(e) => setWarehouse(e.target.value)}
-              className="col-span-2 min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
+              className="col-span-2 sm:col-span-1 min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
             >
               {INITIAL_WAREHOUSES.map((w) => (
                 <option key={w} value={w}>
@@ -207,9 +222,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             />
             <input
               type="number"
+              min={0}
               value={stockOnHand}
               onChange={(e) => setStockOnHand(e.target.value)}
               placeholder="Stock inicial"
+              className="min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+            />
+            <input
+              type="number"
+              min={0}
+              value={minStockAlert}
+              onChange={(e) => setMinStockAlert(e.target.value)}
+              placeholder="Alerta mín."
+              aria-label="Alerta stock mínimo"
               className="min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
             />
             <input
@@ -229,6 +254,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               className="min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
             />
           </div>
+
           <div className="flex justify-end gap-2">
             <button
               type="button"

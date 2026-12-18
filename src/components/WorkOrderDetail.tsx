@@ -44,8 +44,17 @@ import { compressWorkshopImage } from '@/utils/imageCompression';
 import {
   buildClientApprovalMessage,
   buildPartnerGuestLinkMessage,
+  formatNumberEc,
   formatUsd,
 } from '@/utils/whatsapp';
+
+function createTempId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function createGuestToken(): string {
+  return `guest-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 interface WorkOrderDetailProps {
   order: WorkOrder;
@@ -122,7 +131,6 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
 
   const totalPaid = order.payments.reduce((acc, p) => acc + p.amount, 0);
   const balanceDue = Math.max(0, approvedTotal - totalPaid);
-
   const totalSubOrderCosts = order.subOrders.reduce((acc, s) => acc + (s.partnerCost ?? 0), 0);
   const estimatedMargin = approvedTotal - order.internalLedger.partsActualCost - totalSubOrderCosts;
 
@@ -176,17 +184,20 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   const handleAddQuickCatalog = (code: string) => {
     const found = profile.quickCatalog.find((c) => c.code === code);
     if (!found) return;
+
     const newItem: CommercialLineItem = {
-      id: `cl-${Date.now()}`,
+      id: createTempId('cl'),
       catalogCode: found.code,
       lineType: found.lineType,
       description: found.label,
-      partOrigin: found.lineType === 'PART' ? found.defaultPartOrigin ?? 'WORKSHOP_STOCK' : undefined,
+      partOrigin:
+        found.lineType === 'PART' ? found.defaultPartOrigin ?? 'WORKSHOP_STOCK' : undefined,
       warrantyMonths: found.defaultWarrantyMonths,
       quantity: 1,
       unitPrice: found.defaultPrice,
       approvalState: 'PENDING',
     };
+
     onUpdateOrder({
       ...order,
       commercialLines: [...order.commercialLines, newItem],
@@ -202,8 +213,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
     e.preventDefault();
     if (!newLineDesc.trim()) return;
     const isCustomerPart = newLineType === 'PART' && newPartOrigin === 'CUSTOMER_SUPPLIED';
+
     const item: CommercialLineItem = {
-      id: `cl-${Date.now()}`,
+      id: createTempId('cl'),
       lineType: newLineType,
       description: newLineDesc.trim(),
       partOrigin: newLineType === 'PART' ? newPartOrigin : undefined,
@@ -212,6 +224,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
       unitPrice: isCustomerPart ? 0 : Math.max(0, Number(newLinePrice) || 0),
       approvalState: 'PENDING',
     };
+
     onUpdateOrder({
       ...order,
       commercialLines: [...order.commercialLines, item],
@@ -233,12 +246,13 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
     e.preventDefault();
     const numeric = Number(payAmount);
     if (!numeric || numeric <= 0) return;
+
     onUpdateOrder({
       ...order,
       payments: [
         ...order.payments,
         {
-          id: `pay-${Date.now()}`,
+          id: createTempId('pay'),
           method: payMethod,
           amount: numeric,
           referenceCode: payRef.trim() || undefined,
@@ -254,9 +268,10 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   const handleCreateSubOrder = (e: React.FormEvent) => {
     e.preventDefault();
     if (!partnerName.trim() || !subComponent.trim()) return;
+
     const newSub: SubWorkOrder = {
-      id: `sub-${Date.now()}`,
-      guestToken: `guest-${Math.random().toString(36).slice(2, 10)}`,
+      id: createTempId('sub'),
+      guestToken: createGuestToken(),
       partnerName: partnerName.trim(),
       partnerWhatsapp: partnerPhone.replace(/[^0-9]/g, '') || '593990000000',
       hideCustomerIdentity: hideCustomer,
@@ -268,6 +283,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
       status: 'SENT',
       createdAt: new Date().toISOString(),
     };
+
     onUpdateOrder({
       ...order,
       subOrders: [...order.subOrders, newSub],
@@ -328,7 +344,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               {order.customer.fullName}
               {order.asset.vin ? ` · VIN ${order.asset.vin}` : ' · VIN pendiente'}
               {order.usageReading
-                ? ` · ${order.usageReading.toLocaleString('es-EC')} ${order.usageUnit === 'ENGINE_HOURS' ? 'hrs' : 'km'}`
+                ? ` · ${formatNumberEc(order.usageReading)} ${order.usageUnit === 'ENGINE_HOURS' ? 'hrs' : 'km'}`
                 : ''}
             </p>
           </div>
@@ -359,7 +375,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-600">
             {order.workflowMode === 'STAGE_PIPELINE' && profile.pipelineStages
-              ? 'Etapa actual de carrocería y pintura'
+              ? 'Etapa actual de enderezada y pintura'
               : 'Avance de la orden'}
           </span>
           <span className="text-xs text-slate-500">
@@ -443,7 +459,6 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   {order.technical.customerComplaint}
                 </p>
               </div>
-
               <VoiceDiagnosisPanel
                 currentDiagnosis={order.technical.technicalDiagnosis}
                 currentDtcCodes={order.technical.dtcCodes}
@@ -459,7 +474,6 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   })
                 }
               />
-
               {order.technical.dtcCodes.length > 0 && (
                 <p className="text-xs text-slate-600">
                   Códigos OBD2 registrados:{' '}
@@ -474,8 +488,10 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
                 <h3 className="text-base font-bold text-slate-900">Inspección Semáforo</h3>
                 <span className="text-xs text-slate-500">
-                  {order.technical.inspectionItems.filter((i) => i.condition === 'RED').length} urgentes ·{' '}
-                  {order.technical.inspectionItems.filter((i) => i.condition === 'YELLOW').length} pronto
+                  {order.technical.inspectionItems.filter((i) => i.condition === 'RED').length}{' '}
+                  urgentes ·{' '}
+                  {order.technical.inspectionItems.filter((i) => i.condition === 'YELLOW').length}{' '}
+                  pronto
                 </span>
               </div>
               <div className="divide-y divide-slate-100">
@@ -579,7 +595,8 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                     Presupuesto al Cliente (Capa 2A)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Repuestos de bodega descuentan Kardex al aprobar; terceros y cliente no descuadran stock.
+                    Repuestos de bodega descuentan Kardex al aprobar; terceros y cliente no
+                    descuadran stock.
                   </p>
                 </div>
                 <button
@@ -589,7 +606,11 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   }
                   className="min-h-[40px] px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-semibold hover:bg-emerald-100 flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  {copiedId === 'wa-client' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  {copiedId === 'wa-client' ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
                   {copiedId === 'wa-client' ? 'Copiado WhatsApp' : 'Copiar WhatsApp'}
                 </button>
               </div>
@@ -801,7 +822,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   {order.payments.map((p) => (
                     <div key={p.id} className="flex items-center justify-between text-xs">
                       <div>
-                        <p className="font-semibold text-slate-800">{PAYMENT_METHOD_LABELS[p.method]}</p>
+                        <p className="font-semibold text-slate-800">
+                          {PAYMENT_METHOD_LABELS[p.method]}
+                        </p>
                         {p.referenceCode && <p className="text-slate-500">{p.referenceCode}</p>}
                       </div>
                       <span className="font-mono font-semibold text-emerald-700 tabular-nums">
@@ -812,7 +835,10 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 </div>
               )}
 
-              <form onSubmit={handleRegisterPayment} className="pt-3 border-t border-slate-200 space-y-2.5">
+              <form
+                onSubmit={handleRegisterPayment}
+                className="pt-3 border-t border-slate-200 space-y-2.5"
+              >
                 <select
                   value={payMethod}
                   onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
@@ -937,7 +963,11 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                       }
                       className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 flex items-center gap-1.5"
                     >
-                      {copiedId === `sub-${sub.id}` ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedId === `sub-${sub.id}` ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
                       {copiedId === `sub-${sub.id}` ? 'Copiado' : 'Copiar WhatsApp'}
                     </button>
                   </div>
@@ -1023,7 +1053,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
             <div className="space-y-2 text-sm">
               <div className="flex justify-between text-slate-700">
                 <span>Venta aprobada</span>
-                <span className="font-mono font-semibold tabular-nums">{formatUsd(approvedTotal)}</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatUsd(approvedTotal)}
+                </span>
               </div>
               <div className="flex justify-between text-slate-600">
                 <span>Costo real repuestos</span>
