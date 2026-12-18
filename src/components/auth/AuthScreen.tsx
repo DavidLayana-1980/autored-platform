@@ -19,7 +19,6 @@ export const AuthScreen: React.FC = () => {
   const [accountType, setAccountType] = useState<AccountType>(
     nextParam?.startsWith('/garage') ? 'GARAGE' : 'WORKSHOP'
   );
-
   const [hasAnyWorkshopUser, setHasAnyWorkshopUser] = useState<boolean | null>(null);
   const [hasAnyGarageUser, setHasAnyGarageUser] = useState<boolean | null>(null);
 
@@ -30,14 +29,13 @@ export const AuthScreen: React.FC = () => {
   const [city, setCity] = useState('Quito');
   const [workshopName, setWorkshopName] = useState(invitedName);
   const [ruc, setRuc] = useState('');
-  const [claimPilotWorkspace, setClaimPilotWorkspace] = useState(true);
+  const [claimPilotWorkspace, setClaimPilotWorkspace] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-
     const checkStatus = async () => {
       try {
         const res = await fetch('/api/auth/me', { cache: 'no-store' });
@@ -64,7 +62,6 @@ export const AuthScreen: React.FC = () => {
         // Ignorar si no hay respuesta
       }
     };
-
     void checkStatus();
     return () => {
       cancelled = true;
@@ -200,7 +197,6 @@ export const AuthScreen: React.FC = () => {
               <p className="text-xs font-bold">AutoRed Talleres</p>
               <p className="text-[11px] text-slate-500">Dueño de taller / B2B</p>
             </button>
-
             <button
               type="button"
               onClick={() => setAccountType('GARAGE')}
@@ -298,7 +294,7 @@ export const AuthScreen: React.FC = () => {
                 </div>
               </div>
 
-              {accountType === 'WORKSHOP' && !showPilotOption && (
+              {accountType === 'WORKSHOP' && !(showPilotOption && claimPilotWorkspace) && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">

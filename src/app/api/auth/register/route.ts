@@ -41,6 +41,7 @@ export async function POST(request: NextRequest) {
     const email = normalizeEmail(body.email ?? '');
     const password = body.password ?? '';
     const fullName = body.fullName?.trim() ?? '';
+    const shouldClaimPilotWorkspace = body.claimPilotWorkspace === true;
 
     if (
       !fullName ||
@@ -90,8 +91,8 @@ export async function POST(request: NextRequest) {
 
       let organizationId: string;
 
-      // En el primer registro de taller, permite reclamar el taller piloto con datos precargados
-      if (existingWorkshopUsers.length === 0 && body.claimPilotWorkspace !== false) {
+      // Solo vincula datos de muestra si se solicita explícitamente en la primera instalación
+      if (existingWorkshopUsers.length === 0 && shouldClaimPilotWorkspace) {
         const pilot = await ensurePilotSeedData();
         organizationId = pilot.organizationId;
       } else {
@@ -109,6 +110,17 @@ export async function POST(request: NextRequest) {
             defaultWorkflow: 'DIAGNOSTIC',
             defaultUsageUnit: 'KM',
             specialties: ['Mecánica General', 'Diagnóstico OBD2', 'Enderezada y Pintura'],
+            capabilities: {
+              subOrders: true,
+              benchParts: true,
+              stagePipeline: false,
+              inventory: true,
+              fleets: true,
+              partsRfq: true,
+              insurance: true,
+              sriBilling: true,
+              privateLibrary: true,
+            },
             isPublicListed: true,
             isVerified: false,
             acceptsSubOrders: true,
@@ -152,7 +164,7 @@ export async function POST(request: NextRequest) {
 
     let ownerAccountId: string;
 
-    if (existingGarageUsers.length === 0 && body.claimPilotWorkspace !== false) {
+    if (existingGarageUsers.length === 0 && shouldClaimPilotWorkspace) {
       const pilot = await ensurePilotSeedData();
       ownerAccountId = pilot.ownerId;
       await db
