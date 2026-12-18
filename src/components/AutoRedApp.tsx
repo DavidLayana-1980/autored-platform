@@ -49,10 +49,12 @@ import {
 } from '@/data/seedOrders';
 import {
   awardRfqOfferInDb,
+  createBillingDocInDb,
   createInventoryItemInDb,
   createOrderInDb,
   createRfqInDb,
   decideClientLineInDb,
+  fetchBillingDocsFromDb,
   fetchInventoryFromDb,
   fetchOrdersFromDb,
   fetchRfqsFromDb,
@@ -123,6 +125,7 @@ export function AutoRedApp() {
     sriEnabled: true,
     isPublicListed: true,
   });
+
   const [orders, setOrders] = useState<WorkOrder[]>(INITIAL_ORDERS);
   const [inventoryItems, setInventoryItems] =
     useState<InventoryItemWithWarehouse[]>(INITIAL_INVENTORY);
@@ -195,7 +198,7 @@ export function AutoRedApp() {
             const parsed = JSON.parse(raw);
             if (parsed.profile) setProfile(parsed.profile);
             if (parsed.fiscalSettings) setFiscalSettings(parsed.fiscalSettings);
-            if (parsed.billingDocs) setBillingDocs(parsed.billingDocs);
+            if (Array.isArray(parsed.billingDocs)) setBillingDocs(parsed.billingDocs);
             if (parsed.fleets) setFleets(parsed.fleets);
             if (parsed.insuranceClaims) setInsuranceClaims(parsed.insuranceClaims);
             if (parsed.libraryDocs) setLibraryDocs(parsed.libraryDocs);
@@ -208,10 +211,11 @@ export function AutoRedApp() {
 
         try {
           const isTech = confirmedUser.role === 'WORKSHOP_TECHNICIAN';
-          const [ordersRes, inventoryRes, rfqRes] = await Promise.all([
+          const [ordersRes, inventoryRes, rfqRes, billingRes] = await Promise.all([
             fetchOrdersFromDb(),
             fetchInventoryFromDb(),
             isTech ? Promise.resolve(null) : fetchRfqsFromDb(),
+            isTech ? Promise.resolve(null) : fetchBillingDocsFromDb(),
           ]);
 
           if (cancelled) return;
@@ -220,6 +224,7 @@ export function AutoRedApp() {
             ordersRes.organizationId ||
             inventoryRes.organizationId ||
             rfqRes?.organizationId ||
+            billingRes?.organizationId ||
             confirmedUser.organizationId ||
             null;
 
@@ -238,6 +243,9 @@ export function AutoRedApp() {
           if (rfqRes && Array.isArray(rfqRes.requests)) {
             setPartsRfqs(rfqRes.requests);
           }
+          if (billingRes && Array.isArray(billingRes.documents)) {
+            setBillingDocs(billingRes.documents);
+          }
         } catch {
           try {
             const raw = localStorage.getItem(storageKey);
@@ -247,6 +255,7 @@ export function AutoRedApp() {
               if (Array.isArray(parsed.inventoryItems)) setInventoryItems(parsed.inventoryItems);
               if (Array.isArray(parsed.movements)) setMovements(parsed.movements);
               if (Array.isArray(parsed.partsRfqs)) setPartsRfqs(parsed.partsRfqs);
+              if (Array.isArray(parsed.billingDocs)) setBillingDocs(parsed.billingDocs);
             }
           } catch {
             // Mantener semillas iniciales
@@ -264,6 +273,7 @@ export function AutoRedApp() {
     };
 
     void hydrate();
+
     return () => {
       cancelled = true;
     };
@@ -324,6 +334,7 @@ export function AutoRedApp() {
   const handleSyncOfflineQueue = async () => {
     setOfflineMode(false);
     const unsynced = orders.filter((o) => !o.synced);
+
     for (const pendingOrder of unsynced) {
       try {
         if (!isValidUuid(pendingOrder.id)) {
@@ -339,16 +350,20 @@ export function AutoRedApp() {
     }
 
     try {
-      const [ordersRes, inventoryRes, rfqRes] = await Promise.all([
+      const [ordersRes, inventoryRes, rfqRes, billingRes] = await Promise.all([
         fetchOrdersFromDb(dbOrgId ?? undefined),
         fetchInventoryFromDb(dbOrgId ?? undefined),
         isTechnician ? Promise.resolve(null) : fetchRfqsFromDb(dbOrgId ?? undefined),
+        isTechnician ? Promise.resolve(null) : fetchBillingDocsFromDb(),
       ]);
       setOrders(ordersRes.orders);
       setInventoryItems(inventoryRes.items);
       setMovements(inventoryRes.movements);
       if (rfqRes) {
         setPartsRfqs(rfqRes.requests);
+      }
+      if (billingRes) {
+        setBillingDocs(billingRes.documents);
       }
     } catch {
       setOrders((prev) => prev.map((o) => ({ ...o, synced: true })));
@@ -363,6 +378,7 @@ export function AutoRedApp() {
       organizationId: dbOrgId ?? newOrder.organizationId,
       synced: !offlineMode,
     };
+
     setOrders((prev) => [optimisticOrder, ...prev]);
     setRoute({ type: 'ORDER_DETAIL', orderId: tempId });
 
@@ -389,6 +405,7 @@ export function AutoRedApp() {
   const handleUpdateOrder = (updated: WorkOrder) => {
     const previousOrder = orders.find((o) => o.id === updated.id);
     const withSync: WorkOrder = offlineMode ? { ...updated, synced: false } : updated;
+
     setOrders((prev) => prev.map((o) => (o.id === updated.id ? withSync : o)));
 
     if (offlineMode || !previousOrder || !isValidUuid(updated.id)) return;
@@ -638,6 +655,32 @@ export function AutoRedApp() {
     }
   };
 
+  /** Emitir comprobante/proforma/datos SRI y persistir en PostgreSQL (sin firma XML/.p12) */
+  const handleEmitBillingDocument = (doc: BillingDocumentRecord) => {
+    if (isTechnician) return;
+    const tempId = doc.id;
+    setBillingDocs((prev) => [doc, ...prev]);
+
+    if (offlineMode || !isValidUuid(doc.workOrderId)) return;
+
+    void createBillingDocInDb({
+      workOrderId: doc.workOrderId,
+      docType: doc.docType,
+      taxRegime: doc.taxRegime,
+      buyerName: doc.buyerName,
+      buyerIdNumber: doc.buyerIdNumber,
+    })
+      .then((persisted) => {
+        if (!persisted) return;
+        setBillingDocs((prev) =>
+          prev.map((item) => (item.id === tempId ? persisted : item))
+        );
+      })
+      .catch(() => {
+        // Mantener comprobante local si falla la red
+      });
+  };
+
   /** Adjudicar cotización de almacén externo -> agrega a orden como THIRD_PARTY_BOUGHT (no descuadra Kardex) */
   const handleAwardPartsOffer = (
     requestId: string,
@@ -682,7 +725,9 @@ export function AutoRedApp() {
         ? {
             ...linkedOrder.internalLedger,
             partsActualCost: Number(
-              (linkedOrder.internalLedger.partsActualCost + offer.unitCost * rfq.quantity).toFixed(2)
+              (linkedOrder.internalLedger.partsActualCost + offer.unitCost * rfq.quantity).toFixed(
+                2
+              )
             ),
             supplierNotes: `${linkedOrder.internalLedger.supplierNotes ? `${linkedOrder.internalLedger.supplierNotes} | ` : ''}Adjudicado a ${offer.supplierName} (${formatUsd(offer.unitCost)} c/u)`.trim(),
           }
@@ -756,6 +801,7 @@ export function AutoRedApp() {
     );
 
     if (offlineMode || !targetOrder?.clientShareToken) return;
+
     void decideClientLineInDb(targetOrder.clientShareToken, lineId, state).catch(() => {
       // Mantener decisión local si no hay conexión
     });
@@ -775,6 +821,7 @@ export function AutoRedApp() {
     );
 
     if (offlineMode || !updatedSub.guestToken) return;
+
     void submitPartnerSubOrderInDb(updatedSub.guestToken, updatedSub).catch(() => {
       // Mantener actualización local si no hay conexión
     });
@@ -792,6 +839,7 @@ export function AutoRedApp() {
   const filteredOrders = useMemo(() => {
     const cleanSearch = searchQuery.trim().toLowerCase();
     const plateSearch = normalizePlate(searchQuery);
+
     return orders.filter((order) => {
       if (orderFilter === 'ACTIVE' && order.status === 'DELIVERED') return false;
       if (orderFilter === 'AWAITING_APPROVAL' && order.status !== 'AWAITING_APPROVAL') return false;
@@ -1072,7 +1120,6 @@ export function AutoRedApp() {
                     Perfil taller y SRI
                   </button>
                 )}
-
                 <button
                   type="button"
                   onClick={() => setOfflineMode((v) => !v)}
@@ -1085,7 +1132,6 @@ export function AutoRedApp() {
                   <CloudOff className="w-4 h-4" />
                   {offlineMode ? 'Sin señal (offline)' : 'Modo sin señal'}
                 </button>
-
                 {pendingSyncCount > 0 && (
                   <button
                     type="button"
@@ -1297,7 +1343,7 @@ export function AutoRedApp() {
             profile={profile}
             orders={orders}
             documents={billingDocs}
-            onEmitDocument={(doc) => setBillingDocs((prev) => [doc, ...prev])}
+            onEmitDocument={handleEmitBillingDocument}
           />
         )}
 

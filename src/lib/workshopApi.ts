@@ -1,13 +1,16 @@
 import { InventoryItemWithWarehouse } from '@/data/seedExtended';
 import {
   ApprovalState,
+  BillingDocType,
   SubWorkOrder,
   WorkOrder,
 } from '@/types/autored';
 import {
+  BillingDocumentRecord,
   InventoryMovement,
   PartsQuoteOffer,
   PartsQuoteRequest,
+  TaxRegime,
 } from '@/types/autored-extended';
 
 const UUID_REGEX =
@@ -31,6 +34,11 @@ export interface InventoryApiResponse {
 export interface RfqApiResponse {
   organizationId: string;
   requests: PartsQuoteRequest[];
+}
+
+export interface BillingApiResponse {
+  organizationId: string;
+  documents: BillingDocumentRecord[];
 }
 
 export interface SyncOrderDiffOptions {
@@ -375,7 +383,6 @@ export async function createRfqInDb(
       vehicleReference: rfq.vehicleReference,
     }),
   });
-
   const data = await parseJsonOrThrow<{
     request: { id: string; createdAt?: string };
   }>(res);
@@ -408,11 +415,9 @@ export async function submitRfqOfferInDb(
       notes: offer.notes,
     }),
   });
-
   const data = await parseJsonOrThrow<{
     offer: PartsQuoteOffer;
   }>(res);
-
   return data.offer;
 }
 
@@ -432,6 +437,28 @@ export async function awardRfqOfferInDb(
     }),
   });
   await parseJsonOrThrow<unknown>(res);
+}
+
+export async function fetchBillingDocsFromDb(): Promise<BillingApiResponse> {
+  const res = await fetch('/api/billing', { cache: 'no-store' });
+  return parseJsonOrThrow<BillingApiResponse>(res);
+}
+
+export async function createBillingDocInDb(params: {
+  workOrderId: string;
+  docType: BillingDocType;
+  taxRegime: TaxRegime;
+  buyerName: string;
+  buyerIdNumber: string;
+}): Promise<BillingDocumentRecord | null> {
+  if (!isValidUuid(params.workOrderId)) return null;
+  const res = await fetch('/api/billing', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonOrThrow<{ document: BillingDocumentRecord }>(res);
+  return data.document;
 }
 
 export async function decideClientLineInDb(
