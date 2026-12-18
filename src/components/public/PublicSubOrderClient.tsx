@@ -114,7 +114,13 @@ export const PublicSubOrderClient: React.FC = () => {
     if (!file) return;
     setCompressing(true);
     try {
-      const compressed = await compressWorkshopImage(file, 'Evidencia especialista');
+      const compressed = await compressWorkshopImage(
+        file,
+        'Evidencia especialista',
+        1280,
+        0.76,
+        { guestToken: token }
+      );
       setPartnerPhotos((prev) => [...prev, compressed]);
     } finally {
       setCompressing(false);
@@ -126,6 +132,7 @@ export const PublicSubOrderClient: React.FC = () => {
     if (!token) return;
     setSaving(true);
     setFeedback(null);
+
     const parsedCost =
       partnerCostInput.trim() !== '' && Number.isFinite(Number(partnerCostInput))
         ? Math.max(0, Number(partnerCostInput))
@@ -142,6 +149,7 @@ export const PublicSubOrderClient: React.FC = () => {
           partnerPhotos,
         }),
       });
+
       if (!res.ok) {
         throw new Error('No se pudo guardar tu respuesta. Intenta nuevamente.');
       }
@@ -373,7 +381,7 @@ export const PublicSubOrderClient: React.FC = () => {
                 className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-1.5"
               >
                 <Camera className="w-4 h-4" />
-                {compressing ? 'Comprimiendo...' : 'Adjuntar foto'}
+                {compressing ? 'Subiendo foto...' : 'Adjuntar foto'}
               </button>
             </div>
 
@@ -454,7 +462,7 @@ export const PublicSubOrderClient: React.FC = () => {
               </div>
             </div>
             <Link
-              href={`/?invite=specialist&name=${encodeURIComponent(data.partnerName)}`}
+              href={`/login?invite=specialist&name=${encodeURIComponent(data.partnerName)}`}
               className="min-h-[42px] px-4 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 flex items-center justify-center whitespace-nowrap shrink-0"
             >
               Crear perfil gratis
