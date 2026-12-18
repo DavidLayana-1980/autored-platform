@@ -7,6 +7,12 @@ import { requireWorkshopSession, verifySameOrigin } from '@/lib/auth';
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { code?: string; cause?: { code?: string } };
+  return err.code === '23505' || err.cause?.code === '23505';
+}
+
 export async function GET() {
   const { session, errorResponse } = await requireWorkshopSession();
   if (errorResponse) return errorResponse;
@@ -114,46 +120,85 @@ export async function POST(request: NextRequest) {
         };
 
     if (body.action === 'CREATE_ITEM') {
-      if (!body.sku?.trim() || !body.name?.trim()) {
+      const normalizedSku = body.sku?.trim().toUpperCase() ?? '';
+      const cleanName = body.name?.trim() ?? '';
+      if (!normalizedSku || !cleanName) {
         return NextResponse.json({ error: 'SKU y nombre son obligatorios.' }, { status: 400 });
       }
 
-      const [created] = await db
-        .insert(inventoryItems)
-        .values({
-          organizationId,
-          sku: body.sku.trim().toUpperCase(),
-          name: body.name.trim(),
-          category: body.category?.trim() || 'General',
-          brand: body.brand?.trim() || 'Genérico',
-          compatibleModels: body.compatibleModels?.trim() || 'Multimarca',
-          unit: body.unit?.trim() || 'UND',
-          stockOnHand: Math.max(0, body.stockOnHand || 0).toFixed(2),
-          minStockAlert: Math.max(0, body.minStockAlert || 2).toFixed(2),
-          averageCost: Math.max(0, body.averageCost || 0).toFixed(2),
-          salePrice: Math.max(0, body.salePrice || 0).toFixed(2),
-          defaultWarrantyMonths: body.defaultWarrantyMonths ?? 6,
-        })
-        .returning();
+      const stockOnHand =
+        typeof body.stockOnHand === 'number' && Number.isFinite(body.stockOnHand)
+          ? Math.max(0, body.stockOnHand)
+          : 0;
+      const minStockAlert =
+        typeof body.minStockAlert === 'number' && Number.isFinite(body.minStockAlert)
+          ? Math.max(0, body.minStockAlert)
+          : 2;
+      const averageCost =
+        typeof body.averageCost === 'number' && Number.isFinite(body.averageCost)
+          ? Math.max(0, body.averageCost)
+          : 0;
+      const salePrice =
+        typeof body.salePrice === 'number' && Number.isFinite(body.salePrice)
+          ? Math.max(0, body.salePrice)
+          : 0;
+      const defaultWarrantyMonths =
+        typeof body.defaultWarrantyMonths === 'number' &&
+        Number.isFinite(body.defaultWarrantyMonths)
+          ? Math.max(0, Math.round(body.defaultWarrantyMonths))
+          : 6;
 
-      if (body.stockOnHand > 0) {
-        await db.insert(inventoryMovements).values({
-          organizationId,
-          inventoryItemId: created.id,
-          movementType: 'PURCHASE_IN',
-          quantityDelta: body.stockOnHand.toFixed(2),
-          balanceAfter: body.stockOnHand.toFixed(2),
-          unitCost: Math.max(0, body.averageCost || 0).toFixed(2),
-          notes: 'Carga inicial de inventario',
-        });
-      }
+      const created = await db.transaction(async (tx) => {
+        const [item] = await tx
+          .insert(inventoryItems)
+          .values({
+            organizationId,
+            sku: normalizedSku,
+            name: cleanName,
+            category: body.category?.trim() || 'General',
+            brand: body.brand?.trim() || 'Genérico',
+            compatibleModels: body.compatibleModels?.trim() || 'Multimarca',
+            unit: body.unit?.trim() || 'UND',
+            stockOnHand: stockOnHand.toFixed(2),
+            minStockAlert: minStockAlert.toFixed(2),
+            averageCost: averageCost.toFixed(2),
+            salePrice: salePrice.toFixed(2),
+            defaultWarrantyMonths,
+          })
+          .returning();
+
+        if (stockOnHand > 0) {
+          await tx.insert(inventoryMovements).values({
+            organizationId,
+            inventoryItemId: item.id,
+            movementType: 'PURCHASE_IN',
+            quantityDelta: stockOnHand.toFixed(2),
+            balanceAfter: stockOnHand.toFixed(2),
+            unitCost: averageCost.toFixed(2),
+            notes: 'Carga inicial de inventario',
+          });
+        }
+
+        return item;
+      });
 
       return NextResponse.json({ item: created }, { status: 201 });
     }
 
     if (body.action === 'PURCHASE_IN') {
-      if (!UUID_REGEX.test(body.inventoryItemId) || body.quantity <= 0) {
-        return NextResponse.json({ error: 'Datos de ingreso inválidos.' }, { status: 400 });
+      if (
+        !UUID_REGEX.test(body.inventoryItemId) ||
+        typeof body.quantity !== 'number' ||
+        !Number.isFinite(body.quantity) ||
+        body.quantity <= 0 ||
+        typeof body.unitCost !== 'number' ||
+        !Number.isFinite(body.unitCost) ||
+        body.unitCost < 0
+      ) {
+        return NextResponse.json(
+          { error: 'Datos de ingreso inválidos (cantidad > 0 y costo >= 0).' },
+          { status: 400 }
+        );
       }
 
       const updated = await db.transaction(async (tx) => {
@@ -214,6 +259,12 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ error: 'Acción no soportada.' }, { status: 400 });
   } catch (error) {
+    if (isUniqueViolation(error)) {
+      return NextResponse.json(
+        { error: 'Ya existe un repuesto con ese SKU en tu bodega.' },
+        { status: 409 }
+      );
+    }
     console.error('[POST /api/inventory]', error);
     return NextResponse.json({ error: 'Error al actualizar inventario.' }, { status: 500 });
   }

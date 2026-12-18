@@ -26,6 +26,7 @@ export interface SessionUser {
 }
 
 export const SESSION_COOKIE_NAME = 'autored_session';
+export const MAX_PASSWORD_LENGTH = 128;
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14; // 14 días
 
 export function normalizeEmail(email: string): string {
@@ -39,6 +40,7 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
+  if (!password || password.length > MAX_PASSWORD_LENGTH) return false;
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
@@ -101,16 +103,29 @@ export function clearSessionCookie(response: NextResponse): void {
 
 /** Verifica mismo origen en mutaciones autenticadas por cookie */
 export function verifySameOrigin(request: NextRequest): boolean {
+  const rawHost = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
+  const expectedHost = rawHost?.split(',')[0]?.trim().toLowerCase();
+  if (!expectedHost) return false;
+
   const origin = request.headers.get('origin');
-  if (!origin) return true; // Peticiones server-to-server o navegación directa
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
-  if (!host) return false;
-  try {
-    const parsedOrigin = new URL(origin);
-    return parsedOrigin.host === host;
-  } catch {
-    return false;
+  if (origin) {
+    try {
+      return new URL(origin).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
   }
+
+  const referer = request.headers.get('referer');
+  if (referer) {
+    try {
+      return new URL(referer).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export async function getCurrentSession(): Promise<SessionUser | null> {

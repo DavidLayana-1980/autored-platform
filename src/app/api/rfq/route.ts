@@ -123,6 +123,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Orden de trabajo no autorizada.' }, { status: 403 });
     }
 
+    const validQuantity =
+      typeof body.quantity === 'number' && Number.isFinite(body.quantity)
+        ? Math.max(1, Math.round(body.quantity))
+        : 1;
+
     const [created] = await db
       .insert(partsQuoteRequests)
       .values({
@@ -130,7 +135,7 @@ export async function POST(request: NextRequest) {
         workOrderId: body.workOrderId,
         partDescription: body.partDescription.trim(),
         oemCode: body.oemCode?.trim() || null,
-        quantity: Math.max(1, Math.round(body.quantity ?? 1)),
+        quantity: validQuantity,
         vehicleReference: body.vehicleReference.trim(),
         status: 'OPEN',
       })
@@ -168,11 +173,45 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'IDs de cotización inválidos.' }, { status: 400 });
     }
 
+    // Verifica que la solicitud pertenezca al taller y que la oferta pertenezca a esa solicitud
+    const [ownedRequest] = await db
+      .select({ id: partsQuoteRequests.id })
+      .from(partsQuoteRequests)
+      .where(
+        and(
+          eq(partsQuoteRequests.id, body.requestId),
+          eq(partsQuoteRequests.organizationId, organizationId)
+        )
+      )
+      .limit(1);
+
+    if (!ownedRequest) {
+      return NextResponse.json({ error: 'Solicitud no encontrada.' }, { status: 404 });
+    }
+
+    const [matchingOffer] = await db
+      .select({ id: partsQuoteOffers.id })
+      .from(partsQuoteOffers)
+      .where(
+        and(
+          eq(partsQuoteOffers.id, body.awardedOfferId),
+          eq(partsQuoteOffers.requestId, body.requestId)
+        )
+      )
+      .limit(1);
+
+    if (!matchingOffer) {
+      return NextResponse.json(
+        { error: 'La oferta indicada no pertenece a esta solicitud.' },
+        { status: 400 }
+      );
+    }
+
     const [updated] = await db
       .update(partsQuoteRequests)
       .set({
         status: 'AWARDED',
-        awardedOfferId: body.awardedOfferId,
+        awardedOfferId: matchingOffer.id,
       })
       .where(
         and(
@@ -181,10 +220,6 @@ export async function PATCH(request: NextRequest) {
         )
       )
       .returning();
-
-    if (!updated) {
-      return NextResponse.json({ error: 'Solicitud no encontrada.' }, { status: 404 });
-    }
 
     return NextResponse.json({ request: updated });
   } catch (error) {

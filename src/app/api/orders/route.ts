@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db';
@@ -26,6 +27,12 @@ import type {
 } from '@/types/autored';
 import { formatPlateDisplay, normalizePlate } from '@/utils/whatsapp';
 
+function generateOrderNumber(): string {
+  const year = new Date().getFullYear();
+  const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `OT-${year}-${suffix}`;
+}
+
 export async function GET() {
   const { session, errorResponse } = await requireWorkshopSession();
   if (errorResponse) return errorResponse;
@@ -33,6 +40,7 @@ export async function GET() {
   try {
     const organizationId = session.organizationId;
     const isOwner = session.role === 'WORKSHOP_OWNER';
+    const isTechnician = session.role === 'WORKSHOP_TECHNICIAN';
 
     const orderRows = await db
       .select({
@@ -58,7 +66,10 @@ export async function GET() {
         .select()
         .from(commercialLineItems)
         .where(inArray(commercialLineItems.workOrderId, orderIds)),
-      db.select().from(payments).where(inArray(payments.workOrderId, orderIds)),
+      // Cobros / caja: ocultos para el rol Técnico
+      isTechnician
+        ? Promise.resolve([])
+        : db.select().from(payments).where(inArray(payments.workOrderId, orderIds)),
       db.select().from(subWorkOrders).where(inArray(subWorkOrders.workOrderId, orderIds)),
       // Capa 3 privada: solo se consulta si el usuario autenticado es Dueño del taller
       isOwner
@@ -161,13 +172,15 @@ export async function GET() {
           approvedAt: l.approvedAt?.toISOString(),
           linkedSubOrderId: l.linkedSubOrderId ?? undefined,
         })),
-        payments: orderPayments.map((p) => ({
-          id: p.id,
-          method: p.method,
-          amount: Number(p.amount),
-          referenceCode: p.referenceCode ?? undefined,
-          paidAt: p.paidAt.toISOString(),
-        })),
+        payments: isTechnician
+          ? []
+          : orderPayments.map((p) => ({
+              id: p.id,
+              method: p.method,
+              amount: Number(p.amount),
+              referenceCode: p.referenceCode ?? undefined,
+              paidAt: p.paidAt.toISOString(),
+            })),
         subOrders: orderSubs.map((s) => {
           const normalizedSubStatus: SubOrderStatus =
             s.status === 'RECEIVED_BY_PARTNER'
@@ -192,7 +205,7 @@ export async function GET() {
               ? (s.partnerPhotos as CompressedPhoto[])
               : [],
             partnerCost:
-              session.role === 'WORKSHOP_TECHNICIAN'
+              isTechnician
                 ? null
                 : s.partnerCost !== null
                   ? Number(s.partnerCost)
@@ -280,11 +293,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const sanitizedInitialLines = (body.initialLines ?? []).filter(
+      (line) =>
+        Boolean(line.description?.trim()) &&
+        typeof line.quantity === 'number' &&
+        Number.isFinite(line.quantity) &&
+        line.quantity > 0 &&
+        typeof line.unitPrice === 'number' &&
+        Number.isFinite(line.unitPrice) &&
+        line.unitPrice >= 0
+    );
+
     const plateNorm = body.asset.plate ? normalizePlate(body.asset.plate) : null;
     const plateDisp = plateNorm ? formatPlateDisplay(plateNorm) : null;
 
     const result = await db.transaction(async (tx) => {
-      const cleanPhone = body.customer.whatsappPhone.replace(/\D/g, '') || '0990000000';
+      const cleanPhone =
+        (body.customer.whatsappPhone ?? '').replace(/\D/g, '').slice(0, 20) || '0990000000';
+
       let [customer] = await tx
         .select()
         .from(customers)
@@ -303,7 +329,7 @@ export async function POST(request: NextRequest) {
             organizationId,
             fullName: body.customer.fullName.trim(),
             whatsappPhone: cleanPhone,
-            idNumber: body.customer.idNumber?.trim() || null,
+            idNumber: body.customer.idNumber?.trim().slice(0, 13) || null,
           })
           .returning();
       }
@@ -324,10 +350,13 @@ export async function POST(request: NextRequest) {
             assetType: body.asset.assetType,
             plateNormalized: plateNorm,
             plateDisplay: plateDisp,
-            vin: body.asset.vin?.trim().toUpperCase() || null,
+            vin: body.asset.vin?.trim().toUpperCase().slice(0, 32) || null,
             brand: body.asset.brand.trim(),
             model: body.asset.model?.trim() || 'Sin especificar',
-            year: body.asset.year ?? null,
+            year:
+              typeof body.asset.year === 'number' && Number.isFinite(body.asset.year)
+                ? Math.round(body.asset.year)
+                : null,
             fuelType: body.asset.fuelType ?? null,
             color: body.asset.color ?? null,
             componentCategory: body.asset.componentCategory ?? null,
@@ -336,7 +365,8 @@ export async function POST(request: NextRequest) {
           .returning();
       }
 
-      const orderNumber = `OT-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+      const orderNumber = generateOrderNumber();
+
       const [order] = await tx
         .insert(workOrders)
         .values({
@@ -347,9 +377,17 @@ export async function POST(request: NextRequest) {
           workflowMode: body.workflowMode ?? 'DIAGNOSTIC',
           status: 'RECEIVED',
           stageName: body.stageName ?? null,
-          usageReading: body.usageReading ?? null,
+          usageReading:
+            typeof body.usageReading === 'number' &&
+            Number.isFinite(body.usageReading) &&
+            body.usageReading >= 0
+              ? Math.round(body.usageReading)
+              : null,
           usageUnit: body.usageUnit ?? 'KM',
-          fuelLevelPct: body.fuelLevelPct ?? null,
+          fuelLevelPct:
+            typeof body.fuelLevelPct === 'number' && Number.isFinite(body.fuelLevelPct)
+              ? Math.max(0, Math.min(100, Math.round(body.fuelLevelPct)))
+              : null,
           assignedTechnician: body.assignedTechnician?.trim() || 'Por asignar',
         })
         .returning();
@@ -381,16 +419,16 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      if (body.initialLines && body.initialLines.length > 0) {
+      if (sanitizedInitialLines.length > 0) {
         await tx.insert(commercialLineItems).values(
-          body.initialLines.map((line) => ({
+          sanitizedInitialLines.map((line) => ({
             workOrderId: order.id,
             organizationId,
             catalogCode: line.catalogCode ?? null,
             lineType: line.lineType,
-            description: line.description,
+            description: line.description.trim(),
             partOrigin: line.partOrigin ?? null,
-            warrantyMonths: line.warrantyMonths,
+            warrantyMonths: Math.max(0, Math.round(line.warrantyMonths || 0)),
             quantity: line.quantity.toFixed(2),
             unitPrice: line.unitPrice.toFixed(2),
             approvalState: 'PENDING' as const,

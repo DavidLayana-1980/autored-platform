@@ -16,7 +16,7 @@ import {
   workOrders,
 } from '@/db/schema';
 import { requireGarageSession, verifySameOrigin } from '@/lib/auth';
-import type { PartOrigin } from '@/types/autored';
+import type { PartOrigin, WorkOrderStatus } from '@/types/autored';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -69,9 +69,13 @@ export async function GET() {
       .where(eq(ownerVehicles.ownerAccountId, ownerId))
       .orderBy(desc(ownerVehicles.linkedAt));
 
-    const assetIds = linkedVehicles.map((v) => v.assetId);
+    const allAssetIds = linkedVehicles.map((v) => v.assetId);
+    // Solo los vehículos activos con sincronización habilitada reciben historial/órdenes en vivo
+    const activeSyncedAssetIds = linkedVehicles
+      .filter((v) => v.isActive && v.allowWorkshopHistorySync)
+      .map((v) => v.assetId);
 
-    if (assetIds.length === 0) {
+    if (allAssetIds.length === 0) {
       return NextResponse.json({
         owner: { ...owner, email: owner.email ?? '', idNumber: owner.idNumber ?? undefined },
         vehicles: [],
@@ -90,7 +94,7 @@ export async function GET() {
         .where(
           and(
             eq(ownerPrivateExpenses.ownerAccountId, ownerId),
-            inArray(ownerPrivateExpenses.assetId, assetIds)
+            inArray(ownerPrivateExpenses.assetId, allAssetIds)
           )
         )
         .orderBy(desc(ownerPrivateExpenses.expenseDate)),
@@ -100,7 +104,7 @@ export async function GET() {
         .where(
           and(
             eq(ownerDocumentVault.ownerAccountId, ownerId),
-            inArray(ownerDocumentVault.assetId, assetIds)
+            inArray(ownerDocumentVault.assetId, allAssetIds)
           )
         )
         .orderBy(desc(ownerDocumentVault.createdAt)),
@@ -110,57 +114,61 @@ export async function GET() {
         .where(
           and(
             eq(ownerAlerts.ownerAccountId, ownerId),
-            inArray(ownerAlerts.assetId, assetIds)
+            inArray(ownerAlerts.assetId, allAssetIds)
           )
         )
         .orderBy(desc(ownerAlerts.createdAt)),
-      // Capa 1 Técnica (solo registros públicos del Pasaporte, cero precios)
-      db
-        .select({
-          id: technicalRecords.id,
-          workOrderId: technicalRecords.workOrderId,
-          assetId: technicalRecords.assetId,
-          customerComplaint: technicalRecords.customerComplaint,
-          technicalDiagnosis: technicalRecords.technicalDiagnosis,
-          dtcCodes: technicalRecords.dtcCodes,
-          createdAt: technicalRecords.createdAt,
-          usageReading: workOrders.usageReading,
-          usageUnit: workOrders.usageUnit,
-          workshopName: organizations.tradeName,
-          workshopCity: organizations.city,
-        })
-        .from(technicalRecords)
-        .innerJoin(workOrders, eq(technicalRecords.workOrderId, workOrders.id))
-        .innerJoin(organizations, eq(technicalRecords.organizationId, organizations.id))
-        .where(
-          and(
-            inArray(technicalRecords.assetId, assetIds),
-            eq(technicalRecords.shareInPassport, true)
-          )
-        )
-        .orderBy(desc(technicalRecords.createdAt)),
-      // Capa 2A Comercial cliente (NUNCA consulta internal_order_ledger ni sub_work_orders)
-      db
-        .select({
-          id: workOrders.id,
-          orderNumber: workOrders.orderNumber,
-          assetId: workOrders.assetId,
-          status: workOrders.status,
-          stageName: workOrders.stageName,
-          usageReading: workOrders.usageReading,
-          usageUnit: workOrders.usageUnit,
-          nextServiceKm: workOrders.nextServiceKm,
-          nextServiceDate: workOrders.nextServiceDate,
-          clientShareToken: workOrders.clientShareToken,
-          updatedAt: workOrders.updatedAt,
-          workshopName: organizations.tradeName,
-          workshopCity: organizations.city,
-          workshopWhatsapp: organizations.whatsappPhone,
-        })
-        .from(workOrders)
-        .innerJoin(organizations, eq(workOrders.organizationId, organizations.id))
-        .where(inArray(workOrders.assetId, assetIds))
-        .orderBy(desc(workOrders.updatedAt)),
+      // Capa 1 Técnica (solo registros públicos del Pasaporte en vehículos activos sincronizados)
+      activeSyncedAssetIds.length > 0
+        ? db
+            .select({
+              id: technicalRecords.id,
+              workOrderId: technicalRecords.workOrderId,
+              assetId: technicalRecords.assetId,
+              customerComplaint: technicalRecords.customerComplaint,
+              technicalDiagnosis: technicalRecords.technicalDiagnosis,
+              dtcCodes: technicalRecords.dtcCodes,
+              createdAt: technicalRecords.createdAt,
+              usageReading: workOrders.usageReading,
+              usageUnit: workOrders.usageUnit,
+              workshopName: organizations.tradeName,
+              workshopCity: organizations.city,
+            })
+            .from(technicalRecords)
+            .innerJoin(workOrders, eq(technicalRecords.workOrderId, workOrders.id))
+            .innerJoin(organizations, eq(technicalRecords.organizationId, organizations.id))
+            .where(
+              and(
+                inArray(technicalRecords.assetId, activeSyncedAssetIds),
+                eq(technicalRecords.shareInPassport, true)
+              )
+            )
+            .orderBy(desc(technicalRecords.createdAt))
+        : Promise.resolve([]),
+      // Capa 2A Comercial cliente (solo vehículos activos; NUNCA consulta Capa 3 ni subórdenes)
+      activeSyncedAssetIds.length > 0
+        ? db
+            .select({
+              id: workOrders.id,
+              orderNumber: workOrders.orderNumber,
+              assetId: workOrders.assetId,
+              status: workOrders.status,
+              stageName: workOrders.stageName,
+              usageReading: workOrders.usageReading,
+              usageUnit: workOrders.usageUnit,
+              nextServiceKm: workOrders.nextServiceKm,
+              nextServiceDate: workOrders.nextServiceDate,
+              clientShareToken: workOrders.clientShareToken,
+              updatedAt: workOrders.updatedAt,
+              workshopName: organizations.tradeName,
+              workshopCity: organizations.city,
+              workshopWhatsapp: organizations.whatsappPhone,
+            })
+            .from(workOrders)
+            .innerJoin(organizations, eq(workOrders.organizationId, organizations.id))
+            .where(inArray(workOrders.assetId, activeSyncedAssetIds))
+            .orderBy(desc(workOrders.updatedAt))
+        : Promise.resolve([]),
     ]);
 
     const allOrderIds = Array.from(
@@ -295,6 +303,9 @@ export async function GET() {
       })),
       activeWorkshopOrders: orderRows.map((order) => {
         const tech = techByOrder.find((t) => t.workOrderId === order.id);
+        const normalizedStatus: WorkOrderStatus =
+          order.status === 'CANCELLED' ? 'DELIVERED' : order.status;
+
         return {
           id: order.id,
           orderNumber: order.orderNumber,
@@ -303,7 +314,7 @@ export async function GET() {
           workshopName: order.workshopName,
           workshopCity: order.workshopCity,
           workshopWhatsapp: order.workshopWhatsapp,
-          status: order.status,
+          status: normalizedStatus,
           stageName: order.stageName ?? undefined,
           usageReading: order.usageReading ?? undefined,
           usageUnit: order.usageUnit,
@@ -360,10 +371,12 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Datos de aprobación inválidos.' }, { status: 400 });
     }
 
+    // Verifica que la línea pertenezca a un vehículo activo del propietario autenticado
     const [ownershipCheck] = await db
       .select({
         lineId: commercialLineItems.id,
-        workOrderId: commercialLineItems.workOrderId,
+        workOrderId: workOrders.id,
+        orderStatus: workOrders.status,
       })
       .from(commercialLineItems)
       .innerJoin(workOrders, eq(commercialLineItems.workOrderId, workOrders.id))
@@ -398,22 +411,37 @@ export async function PATCH(request: NextRequest) {
         approvedAt: commercialLineItems.approvedAt,
       });
 
-    const pendingRemaining = await db
-      .select({ id: commercialLineItems.id })
-      .from(commercialLineItems)
-      .where(
-        and(
-          eq(commercialLineItems.workOrderId, ownershipCheck.workOrderId),
-          eq(commercialLineItems.approvalState, 'PENDING')
-        )
-      )
-      .limit(1);
+    // Solo avanza a IN_PROGRESS si estaba esperando aprobación, no quedan pendientes y hay al menos 1 aprobado
+    if (ownershipCheck.orderStatus === 'WAITING_APPROVAL') {
+      const [pendingRemaining, approvedRows] = await Promise.all([
+        db
+          .select({ id: commercialLineItems.id })
+          .from(commercialLineItems)
+          .where(
+            and(
+              eq(commercialLineItems.workOrderId, ownershipCheck.workOrderId),
+              eq(commercialLineItems.approvalState, 'PENDING')
+            )
+          )
+          .limit(1),
+        db
+          .select({ id: commercialLineItems.id })
+          .from(commercialLineItems)
+          .where(
+            and(
+              eq(commercialLineItems.workOrderId, ownershipCheck.workOrderId),
+              eq(commercialLineItems.approvalState, 'APPROVED')
+            )
+          )
+          .limit(1),
+      ]);
 
-    if (pendingRemaining.length === 0) {
-      await db
-        .update(workOrders)
-        .set({ status: 'IN_PROGRESS', updatedAt: new Date() })
-        .where(eq(workOrders.id, ownershipCheck.workOrderId));
+      if (pendingRemaining.length === 0 && approvedRows.length > 0) {
+        await db
+          .update(workOrders)
+          .set({ status: 'IN_PROGRESS', updatedAt: new Date() })
+          .where(eq(workOrders.id, ownershipCheck.workOrderId));
+      }
     }
 
     return NextResponse.json({ line: updated });

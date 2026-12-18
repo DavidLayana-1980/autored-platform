@@ -6,11 +6,18 @@ import { organizations } from '@/db/schema';
 import {
   createSession,
   hashPassword,
+  MAX_PASSWORD_LENGTH,
   normalizeEmail,
   setSessionCookie,
   verifySameOrigin,
 } from '@/lib/auth';
 import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+
+function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { code?: string; cause?: { code?: string } };
+  return err.code === '23505' || err.cause?.code === '23505';
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -35,9 +42,18 @@ export async function POST(request: NextRequest) {
     const password = body.password ?? '';
     const fullName = body.fullName?.trim() ?? '';
 
-    if (!fullName || !email || !email.includes('@') || password.length < 8) {
+    if (
+      !fullName ||
+      !email ||
+      !email.includes('@') ||
+      password.length < 8 ||
+      password.length > MAX_PASSWORD_LENGTH
+    ) {
       return NextResponse.json(
-        { error: 'Nombre, correo válido y contraseña de al menos 8 caracteres son obligatorios.' },
+        {
+          error:
+            'Nombre, correo válido y contraseña entre 8 y 128 caracteres son obligatorios.',
+        },
         { status: 400 }
       );
     }
@@ -56,7 +72,7 @@ export async function POST(request: NextRequest) {
     }
 
     const passwordHash = hashPassword(password);
-    const cleanPhone = (body.whatsappPhone ?? '').replace(/\D/g, '') || '0990000000';
+    const cleanPhone = (body.whatsappPhone ?? '').replace(/\D/g, '').slice(0, 20) || '0990000000';
     const city = body.city?.trim() || 'Quito';
 
     if (accountType === 'WORKSHOP') {
@@ -96,10 +112,8 @@ export async function POST(request: NextRequest) {
             isPublicListed: true,
             isVerified: false,
             acceptsSubOrders: true,
-            
           })
           .returning({ id: organizations.id });
-
         organizationId = newOrg.id;
       }
 
@@ -151,17 +165,48 @@ export async function POST(request: NextRequest) {
         })
         .where(eq(ownerAccounts.id, ownerAccountId));
     } else {
-      const [newOwner] = await db
-        .insert(ownerAccounts)
-        .values({
-          fullName,
-          email,
-          whatsappPhone: cleanPhone,
-          city,
-        })
-        .returning({ id: ownerAccounts.id });
+      // Si ya existe un ownerAccount huérfano con ese correo (ej. del seed inicial), se reutiliza
+      const [existingOwnerByEmail] = await db
+        .select({ id: ownerAccounts.id })
+        .from(ownerAccounts)
+        .where(eq(ownerAccounts.email, email))
+        .limit(1);
 
-      ownerAccountId = newOwner.id;
+      if (existingOwnerByEmail) {
+        const [linkedAuth] = await db
+          .select({ id: authUsers.id })
+          .from(authUsers)
+          .where(eq(authUsers.ownerAccountId, existingOwnerByEmail.id))
+          .limit(1);
+
+        if (linkedAuth) {
+          return NextResponse.json(
+            { error: 'Ya existe una cuenta de Garage asociada a ese correo.' },
+            { status: 409 }
+          );
+        }
+
+        ownerAccountId = existingOwnerByEmail.id;
+        await db
+          .update(ownerAccounts)
+          .set({
+            fullName,
+            whatsappPhone: cleanPhone,
+            city,
+          })
+          .where(eq(ownerAccounts.id, ownerAccountId));
+      } else {
+        const [newOwner] = await db
+          .insert(ownerAccounts)
+          .values({
+            fullName,
+            email,
+            whatsappPhone: cleanPhone,
+            city,
+          })
+          .returning({ id: ownerAccounts.id });
+        ownerAccountId = newOwner.id;
+      }
     }
 
     const [user] = await db
@@ -189,6 +234,12 @@ export async function POST(request: NextRequest) {
     setSessionCookie(res, rawToken, expiresAt);
     return res;
   } catch (error) {
+    if (isUniqueViolation(error)) {
+      return NextResponse.json(
+        { error: 'Ya existe una cuenta registrada con ese correo.' },
+        { status: 409 }
+      );
+    }
     console.error('[POST /api/auth/register]', error);
     return NextResponse.json(
       { error: 'No se pudo completar el registro.' },

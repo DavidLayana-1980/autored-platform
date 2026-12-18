@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
-import { authUsers } from '@/db/garage-schema';
+import { authSessions, authUsers } from '@/db/garage-schema';
 import {
   hashPassword,
+  MAX_PASSWORD_LENGTH,
   normalizeEmail,
   requireWorkshopSession,
   verifySameOrigin,
@@ -66,9 +67,18 @@ export async function POST(request: NextRequest) {
     const role: WorkshopRole =
       body.role && ASSIGNABLE_ROLES.has(body.role) ? body.role : 'WORKSHOP_TECHNICIAN';
 
-    if (!fullName || !email || !email.includes('@') || password.length < 8) {
+    if (
+      !fullName ||
+      !email ||
+      !email.includes('@') ||
+      password.length < 8 ||
+      password.length > MAX_PASSWORD_LENGTH
+    ) {
       return NextResponse.json(
-        { error: 'Nombre, correo válido y contraseña de al menos 8 caracteres son obligatorios.' },
+        {
+          error:
+            'Nombre, correo válido y contraseña entre 8 y 128 caracteres son obligatorios.',
+        },
         { status: 400 }
       );
     }
@@ -139,25 +149,54 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    const [updated] = await db
-      .update(authUsers)
-      .set({
-        ...(body.role && ASSIGNABLE_ROLES.has(body.role) ? { role: body.role } : {}),
-        ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
-      })
-      .where(
-        and(
-          eq(authUsers.id, body.memberId),
-          eq(authUsers.organizationId, session.organizationId)
+    if (body.memberId === session.id && body.role && body.role !== 'WORKSHOP_OWNER') {
+      return NextResponse.json(
+        { error: 'No puedes quitarte tu propio rol de dueño del taller.' },
+        { status: 400 }
+      );
+    }
+
+    const updates: { role?: WorkshopRole; isActive?: boolean } = {};
+    if (body.role && ASSIGNABLE_ROLES.has(body.role)) {
+      updates.role = body.role;
+    }
+    if (typeof body.isActive === 'boolean') {
+      updates.isActive = body.isActive;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json(
+        { error: 'Debes indicar un rol o estado válido para actualizar.' },
+        { status: 400 }
+      );
+    }
+
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(authUsers)
+        .set(updates)
+        .where(
+          and(
+            eq(authUsers.id, body.memberId!),
+            eq(authUsers.organizationId, session.organizationId)
+          )
         )
-      )
-      .returning({
-        id: authUsers.id,
-        fullName: authUsers.fullName,
-        email: authUsers.email,
-        role: authUsers.role,
-        isActive: authUsers.isActive,
-      });
+        .returning({
+          id: authUsers.id,
+          fullName: authUsers.fullName,
+          email: authUsers.email,
+          role: authUsers.role,
+          isActive: authUsers.isActive,
+        });
+
+      if (!row) return null;
+
+      if (updates.isActive === false) {
+        await tx.delete(authSessions).where(eq(authSessions.userId, row.id));
+      }
+
+      return row;
+    });
 
     if (!updated) {
       return NextResponse.json({ error: 'Integrante no encontrado.' }, { status: 404 });

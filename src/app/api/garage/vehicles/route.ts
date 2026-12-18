@@ -11,6 +11,14 @@ import { formatPlateDisplay, normalizePlate } from '@/utils/whatsapp';
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const VALID_ASSET_TYPES = new Set<AssetType>([
+  'VEHICLE_LIGHT',
+  'MOTORCYCLE',
+  'HEAVY_TRUCK',
+  'MACHINERY',
+  'STANDALONE_PART',
+]);
+
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
     return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
@@ -42,6 +50,18 @@ export async function POST(request: NextRequest) {
     }
 
     const plateDisplay = formatPlateDisplay(plateNormalized);
+    const assetType: AssetType =
+      body.assetType && VALID_ASSET_TYPES.has(body.assetType)
+        ? body.assetType
+        : 'VEHICLE_LIGHT';
+    const validYear =
+      typeof body.year === 'number' &&
+      Number.isFinite(body.year) &&
+      body.year >= 1900 &&
+      body.year <= 2100
+        ? Math.round(body.year)
+        : null;
+
     let [asset] = await db
       .select()
       .from(assets)
@@ -52,17 +72,55 @@ export async function POST(request: NextRequest) {
       [asset] = await db
         .insert(assets)
         .values({
-          assetType: body.assetType ?? 'VEHICLE_LIGHT',
+          assetType,
           plateNormalized,
           plateDisplay,
-          vin: body.vin?.trim().toUpperCase() || null,
+          vin: body.vin?.trim().toUpperCase().slice(0, 32) || null,
           brand: body.brand.trim(),
           model: body.model.trim(),
-          year: body.year ?? null,
+          year: validYear,
           fuelType: body.fuelType?.trim() || 'Gasolina',
           color: body.color?.trim() || 'Sin definir',
         })
         .returning();
+    }
+
+    // Evita filas duplicadas en owner_vehicles para la misma cuenta + placa
+    const [existingLink] = await db
+      .select()
+      .from(ownerVehicles)
+      .where(
+        and(eq(ownerVehicles.ownerAccountId, ownerId), eq(ownerVehicles.assetId, asset.id))
+      )
+      .limit(1);
+
+    if (existingLink) {
+      if (existingLink.isActive) {
+        return NextResponse.json(
+          { error: 'Este vehículo ya está registrado en tu Garage.' },
+          { status: 409 }
+        );
+      }
+
+      const [reactivated] = await db
+        .update(ownerVehicles)
+        .set({
+          nickname: body.nickname?.trim() || existingLink.nickname || `${asset.brand} ${asset.model}`,
+          isActive: true,
+          unlinkedAt: null,
+          allowWorkshopHistorySync: true,
+        })
+        .where(eq(ownerVehicles.id, existingLink.id))
+        .returning();
+
+      return NextResponse.json(
+        {
+          id: reactivated.id,
+          assetId: asset.id,
+          passportToken: asset.passportToken,
+        },
+        { status: 200 }
+      );
     }
 
     const [link] = await db
@@ -112,17 +170,31 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'ID de vehículo inválido.' }, { status: 400 });
     }
 
+    const updates: {
+      nickname?: string;
+      isActive?: boolean;
+      unlinkedAt?: Date | null;
+      allowWorkshopHistorySync?: boolean;
+    } = {};
+
+    if (typeof body.nickname === 'string' && body.nickname.trim()) {
+      updates.nickname = body.nickname.trim();
+    }
+    if (typeof body.isActive === 'boolean') {
+      updates.isActive = body.isActive;
+      updates.unlinkedAt = body.isActive ? null : new Date();
+    }
+    if (typeof body.allowWorkshopHistorySync === 'boolean') {
+      updates.allowWorkshopHistorySync = body.allowWorkshopHistorySync;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json({ error: 'No hay cambios válidos para aplicar.' }, { status: 400 });
+    }
+
     const [updated] = await db
       .update(ownerVehicles)
-      .set({
-        ...(body.nickname !== undefined ? { nickname: body.nickname } : {}),
-        ...(body.isActive !== undefined
-          ? { isActive: body.isActive, unlinkedAt: body.isActive ? null : new Date() }
-          : {}),
-        ...(body.allowWorkshopHistorySync !== undefined
-          ? { allowWorkshopHistorySync: body.allowWorkshopHistorySync }
-          : {}),
-      })
+      .set(updates)
       .where(and(eq(ownerVehicles.id, body.id), eq(ownerVehicles.ownerAccountId, ownerId)))
       .returning();
 

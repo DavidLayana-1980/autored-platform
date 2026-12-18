@@ -8,6 +8,37 @@ import type { GarageAlertType, GarageDocumentType } from '@/types/garage';
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const VALID_DOC_TYPES = new Set<GarageDocumentType>([
+  'MATRICULA',
+  'RTV_CERTIFICADO',
+  'POLIZA_SEGURO',
+  'LICENCIA',
+  'FACTURA_COMPRA',
+  'OTRO',
+]);
+
+const VALID_ALERT_TYPES = new Set<GarageAlertType>([
+  'RTV',
+  'MATRICULA',
+  'INSURANCE',
+  'MAINTENANCE',
+]);
+
+function isSafeFileUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  if (trimmed.startsWith('data:image/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
     return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
@@ -44,7 +75,11 @@ export async function POST(request: NextRequest) {
       .select({ id: ownerVehicles.id })
       .from(ownerVehicles)
       .where(
-        and(eq(ownerVehicles.ownerAccountId, ownerId), eq(ownerVehicles.assetId, body.assetId))
+        and(
+          eq(ownerVehicles.ownerAccountId, ownerId),
+          eq(ownerVehicles.assetId, body.assetId),
+          eq(ownerVehicles.isActive, true)
+        )
       )
       .limit(1);
 
@@ -53,6 +88,16 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.kind === 'DOCUMENT') {
+      if (!VALID_DOC_TYPES.has(body.docType)) {
+        return NextResponse.json({ error: 'Tipo de documento inválido.' }, { status: 400 });
+      }
+      const fileUrl = body.fileUrl ?? '';
+      if (!isSafeFileUrl(fileUrl)) {
+        return NextResponse.json({ error: 'URL de documento no permitida.' }, { status: 400 });
+      }
+      const expiresOn =
+        body.expiresOn && ISO_DATE_REGEX.test(body.expiresOn) ? body.expiresOn : null;
+
       const [created] = await db
         .insert(ownerDocumentVault)
         .values({
@@ -60,27 +105,39 @@ export async function POST(request: NextRequest) {
           assetId: body.assetId,
           docType: body.docType,
           title: body.title.trim(),
-          fileUrl: body.fileUrl || '',
-          expiresOn: body.expiresOn || null,
+          fileUrl,
+          expiresOn,
         })
         .returning();
       return NextResponse.json({ document: created }, { status: 201 });
     }
 
-    const [createdAlert] = await db
-      .insert(ownerAlerts)
-      .values({
-        ownerAccountId: ownerId,
-        assetId: body.assetId,
-        alertType: body.alertType,
-        title: body.title.trim(),
-        dueDate: body.dueDate || null,
-        dueKm: body.dueKm ?? null,
-        isResolved: false,
-      })
-      .returning();
+    if (body.kind === 'ALERT') {
+      if (!VALID_ALERT_TYPES.has(body.alertType)) {
+        return NextResponse.json({ error: 'Tipo de alerta inválido.' }, { status: 400 });
+      }
+      const dueDate = body.dueDate && ISO_DATE_REGEX.test(body.dueDate) ? body.dueDate : null;
+      const dueKm =
+        typeof body.dueKm === 'number' && Number.isFinite(body.dueKm) && body.dueKm >= 0
+          ? Math.round(body.dueKm)
+          : null;
 
-    return NextResponse.json({ alert: createdAlert }, { status: 201 });
+      const [createdAlert] = await db
+        .insert(ownerAlerts)
+        .values({
+          ownerAccountId: ownerId,
+          assetId: body.assetId,
+          alertType: body.alertType,
+          title: body.title.trim(),
+          dueDate,
+          dueKm,
+          isResolved: false,
+        })
+        .returning();
+      return NextResponse.json({ alert: createdAlert }, { status: 201 });
+    }
+
+    return NextResponse.json({ error: 'Tipo de registro no soportado.' }, { status: 400 });
   } catch (error) {
     console.error('[POST /api/garage/vault]', error);
     return NextResponse.json({ error: 'Error al guardar en bóveda/alertas.' }, { status: 500 });
@@ -102,8 +159,12 @@ export async function PATCH(request: NextRequest) {
       isResolved: boolean;
     };
 
-    if (!body.alertId || !UUID_REGEX.test(body.alertId)) {
-      return NextResponse.json({ error: 'ID de alerta inválido.' }, { status: 400 });
+    if (
+      !body.alertId ||
+      !UUID_REGEX.test(body.alertId) ||
+      typeof body.isResolved !== 'boolean'
+    ) {
+      return NextResponse.json({ error: 'Datos de alerta inválidos.' }, { status: 400 });
     }
 
     const [updated] = await db
@@ -134,7 +195,6 @@ export async function DELETE(request: NextRequest) {
   try {
     const ownerId = session.ownerAccountId;
     const id = request.nextUrl.searchParams.get('id');
-
     if (!id || !UUID_REGEX.test(id)) {
       return NextResponse.json({ error: 'ID inválido.' }, { status: 400 });
     }

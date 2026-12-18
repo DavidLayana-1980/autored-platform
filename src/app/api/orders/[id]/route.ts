@@ -4,6 +4,7 @@ import { db } from '@/db';
 import {
   commercialLineItems,
   internalOrderLedger,
+  inventoryItems,
   payments,
   subWorkOrders,
   technicalRecords,
@@ -21,6 +22,27 @@ import type {
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const VALID_STATUSES = new Set<WorkOrderStatus>([
+  'RECEIVED',
+  'DIAGNOSING',
+  'WAITING_APPROVAL',
+  'IN_PROGRESS',
+  'WAITING_PARTS',
+  'QUALITY_CHECK',
+  'READY',
+  'DELIVERED',
+]);
+
+const VALID_APPROVALS = new Set<ApprovalState>(['PENDING', 'APPROVED', 'REJECTED']);
+
+const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
+  'CASH',
+  'TRANSFER',
+  'CARD',
+  'DEUNA',
+  'CREDIT_FLEET',
+]);
 
 export async function PATCH(
   request: NextRequest,
@@ -111,6 +133,10 @@ export async function PATCH(
       );
     }
 
+    if (body.status !== undefined && !VALID_STATUSES.has(body.status)) {
+      return NextResponse.json({ error: 'Estado de orden inválido.' }, { status: 400 });
+    }
+
     // 1. Actualizar cabecera de la orden
     if (
       body.status !== undefined ||
@@ -125,10 +151,17 @@ export async function PATCH(
           ...(body.status !== undefined ? { status: body.status } : {}),
           ...(body.stageName !== undefined ? { stageName: body.stageName } : {}),
           ...(!isTechnician && body.assignedTechnician !== undefined
-            ? { assignedTechnician: body.assignedTechnician }
+            ? { assignedTechnician: body.assignedTechnician.trim() || 'Por asignar' }
             : {}),
           ...(body.nextServiceDate !== undefined ? { nextServiceDate: body.nextServiceDate } : {}),
-          ...(body.nextServiceKm !== undefined ? { nextServiceKm: body.nextServiceKm } : {}),
+          ...(body.nextServiceKm !== undefined
+            ? {
+                nextServiceKm:
+                  typeof body.nextServiceKm === 'number' && Number.isFinite(body.nextServiceKm)
+                    ? Math.max(0, Math.round(body.nextServiceKm))
+                    : null,
+              }
+            : {}),
           updatedAt: new Date(),
         })
         .where(and(eq(workOrders.id, id), eq(workOrders.organizationId, session.organizationId)));
@@ -164,6 +197,39 @@ export async function PATCH(
     // 3. Agregar línea comercial (Capa 2A) + descuento Kardex SOLO si es WORKSHOP_STOCK
     let createdLine = null;
     if (body.addLine) {
+      if (
+        !body.addLine.description?.trim() ||
+        typeof body.addLine.quantity !== 'number' ||
+        !Number.isFinite(body.addLine.quantity) ||
+        body.addLine.quantity <= 0 ||
+        typeof body.addLine.unitPrice !== 'number' ||
+        !Number.isFinite(body.addLine.unitPrice) ||
+        body.addLine.unitPrice < 0
+      ) {
+        return NextResponse.json(
+          { error: 'Descripción, cantidad (> 0) y precio (>= 0) son obligatorios.' },
+          { status: 400 }
+        );
+      }
+
+      // Verifica que inventoryItemId sea UUID válido y pertenezca al mismo taller
+      let verifiedInventoryItemId: string | null = null;
+      if (body.addLine.inventoryItemId && UUID_REGEX.test(body.addLine.inventoryItemId)) {
+        const [ownedItem] = await db
+          .select({ id: inventoryItems.id })
+          .from(inventoryItems)
+          .where(
+            and(
+              eq(inventoryItems.id, body.addLine.inventoryItemId),
+              eq(inventoryItems.organizationId, session.organizationId)
+            )
+          )
+          .limit(1);
+        if (ownedItem) {
+          verifiedInventoryItemId = ownedItem.id;
+        }
+      }
+
       const [insertedLine] = await db
         .insert(commercialLineItems)
         .values({
@@ -171,13 +237,10 @@ export async function PATCH(
           organizationId: existing.organizationId,
           catalogCode: body.addLine.catalogCode ?? null,
           lineType: body.addLine.lineType,
-          description: body.addLine.description,
+          description: body.addLine.description.trim(),
           partOrigin: body.addLine.partOrigin ?? null,
-          inventoryItemId:
-            body.addLine.inventoryItemId && UUID_REGEX.test(body.addLine.inventoryItemId)
-              ? body.addLine.inventoryItemId
-              : null,
-          warrantyMonths: body.addLine.warrantyMonths,
+          inventoryItemId: verifiedInventoryItemId,
+          warrantyMonths: Math.max(0, Math.round(body.addLine.warrantyMonths || 0)),
           quantity: body.addLine.quantity.toFixed(2),
           unitPrice: body.addLine.unitPrice.toFixed(2),
           approvalState: 'PENDING',
@@ -186,21 +249,25 @@ export async function PATCH(
 
       createdLine = insertedLine;
 
-      if (body.addLine.partOrigin === 'WORKSHOP_STOCK' && body.addLine.inventoryItemId) {
+      if (body.addLine.partOrigin === 'WORKSHOP_STOCK' && verifiedInventoryItemId) {
         await deductWorkshopStockForLine({
           organizationId: existing.organizationId,
           workOrderId: id,
           commercialLineId: insertedLine.id,
-          inventoryItemId: body.addLine.inventoryItemId,
+          inventoryItemId: verifiedInventoryItemId,
           partOrigin: 'WORKSHOP_STOCK',
           quantity: body.addLine.quantity,
-          notes: `Orden ${existing.orderNumber}: ${body.addLine.description}`,
+          notes: `Orden ${existing.orderNumber}: ${body.addLine.description.trim()}`,
         });
       }
     }
 
     // 4. Actualizar aprobación de línea (verificando pertenencia a orden y taller)
-    if (body.updateLineApproval && UUID_REGEX.test(body.updateLineApproval.lineId)) {
+    if (
+      body.updateLineApproval &&
+      UUID_REGEX.test(body.updateLineApproval.lineId) &&
+      VALID_APPROVALS.has(body.updateLineApproval.approvalState)
+    ) {
       await db
         .update(commercialLineItems)
         .set({
@@ -218,7 +285,19 @@ export async function PATCH(
 
     // 5. Registrar cobro / abono
     let createdPayment = null;
-    if (body.addPayment && body.addPayment.amount > 0) {
+    if (body.addPayment) {
+      if (
+        !VALID_PAYMENT_METHODS.has(body.addPayment.method) ||
+        typeof body.addPayment.amount !== 'number' ||
+        !Number.isFinite(body.addPayment.amount) ||
+        body.addPayment.amount <= 0
+      ) {
+        return NextResponse.json(
+          { error: 'Método de pago y monto positivo válido son obligatorios.' },
+          { status: 400 }
+        );
+      }
+
       const [pay] = await db
         .insert(payments)
         .values({
@@ -235,20 +314,34 @@ export async function PATCH(
     // 6. Crear suborden inter-taller (Capa 2B) con Guest Link UUID real
     let createdSubOrder = null;
     if (body.addSubOrder) {
+      if (
+        !body.addSubOrder.partnerName?.trim() ||
+        !body.addSubOrder.componentDescription?.trim()
+      ) {
+        return NextResponse.json(
+          { error: 'Especialista y componente a tercerizar son obligatorios.' },
+          { status: 400 }
+        );
+      }
+
+      const validPartnerCost =
+        typeof body.addSubOrder.partnerCost === 'number' &&
+        Number.isFinite(body.addSubOrder.partnerCost) &&
+        body.addSubOrder.partnerCost >= 0
+          ? body.addSubOrder.partnerCost.toFixed(2)
+          : null;
+
       const [sub] = await db
         .insert(subWorkOrders)
         .values({
           workOrderId: id,
           originOrgId: existing.organizationId,
           partnerName: body.addSubOrder.partnerName.trim(),
-          partnerWhatsapp: body.addSubOrder.partnerWhatsapp.replace(/\D/g, ''),
-          hideCustomerIdentity: body.addSubOrder.hideCustomerIdentity,
+          partnerWhatsapp: (body.addSubOrder.partnerWhatsapp ?? '').replace(/\D/g, '').slice(0, 20),
+          hideCustomerIdentity: Boolean(body.addSubOrder.hideCustomerIdentity),
           componentDescription: body.addSubOrder.componentDescription.trim(),
-          technicalBrief: body.addSubOrder.technicalBrief.trim(),
-          partnerCost:
-            typeof body.addSubOrder.partnerCost === 'number'
-              ? body.addSubOrder.partnerCost.toFixed(2)
-              : null,
+          technicalBrief: body.addSubOrder.technicalBrief?.trim() || '',
+          partnerCost: validPartnerCost,
           status: 'SENT',
         })
         .returning();
@@ -257,20 +350,30 @@ export async function PATCH(
 
     // 7. Actualizar Capa 3 privada del taller (EXCLUSIVO para Dueño del taller)
     if (isOwner && body.internalLedger) {
+      const ledgerUpdates: {
+        partsActualCost?: string;
+        privateNotes?: string;
+        supplierNotes?: string;
+        updatedAt: Date;
+      } = { updatedAt: new Date() };
+
+      if (
+        typeof body.internalLedger.partsActualCost === 'number' &&
+        Number.isFinite(body.internalLedger.partsActualCost) &&
+        body.internalLedger.partsActualCost >= 0
+      ) {
+        ledgerUpdates.partsActualCost = body.internalLedger.partsActualCost.toFixed(2);
+      }
+      if (body.internalLedger.privateNotes !== undefined) {
+        ledgerUpdates.privateNotes = body.internalLedger.privateNotes;
+      }
+      if (body.internalLedger.supplierNotes !== undefined) {
+        ledgerUpdates.supplierNotes = body.internalLedger.supplierNotes;
+      }
+
       await db
         .update(internalOrderLedger)
-        .set({
-          ...(body.internalLedger.partsActualCost !== undefined
-            ? { partsActualCost: body.internalLedger.partsActualCost.toFixed(2) }
-            : {}),
-          ...(body.internalLedger.privateNotes !== undefined
-            ? { privateNotes: body.internalLedger.privateNotes }
-            : {}),
-          ...(body.internalLedger.supplierNotes !== undefined
-            ? { supplierNotes: body.internalLedger.supplierNotes }
-            : {}),
-          updatedAt: new Date(),
-        })
+        .set(ledgerUpdates)
         .where(
           and(
             eq(internalOrderLedger.workOrderId, id),
