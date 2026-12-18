@@ -44,14 +44,18 @@ import {
   INITIAL_PRIVATE_LIBRARY,
 } from '@/data/seedOrders';
 import {
+  awardRfqOfferInDb,
   createInventoryItemInDb,
   createOrderInDb,
+  createRfqInDb,
   decideClientLineInDb,
   fetchInventoryFromDb,
   fetchOrdersFromDb,
+  fetchRfqsFromDb,
   isValidUuid,
   registerInventoryPurchaseInDb,
   submitPartnerSubOrderInDb,
+  submitRfqOfferInDb,
   syncOrderDiffToDb,
 } from '@/lib/workshopApi';
 import {
@@ -130,7 +134,6 @@ export function AutoRedApp() {
           if (parsed.fiscalSettings) setFiscalSettings(parsed.fiscalSettings);
           if (parsed.billingDocs) setBillingDocs(parsed.billingDocs);
           if (parsed.fleets) setFleets(parsed.fleets);
-          if (parsed.partsRfqs) setPartsRfqs(parsed.partsRfqs);
           if (parsed.insuranceClaims) setInsuranceClaims(parsed.insuranceClaims);
           if (parsed.libraryDocs) setLibraryDocs(parsed.libraryDocs);
         }
@@ -139,14 +142,19 @@ export function AutoRedApp() {
       }
 
       try {
-        const [ordersRes, inventoryRes] = await Promise.all([
+        const [ordersRes, inventoryRes, rfqRes] = await Promise.all([
           fetchOrdersFromDb(),
           fetchInventoryFromDb(),
+          fetchRfqsFromDb(),
         ]);
 
         if (cancelled) return;
 
-        const resolvedOrgId = ordersRes.organizationId || inventoryRes.organizationId || null;
+        const resolvedOrgId =
+          ordersRes.organizationId ||
+          inventoryRes.organizationId ||
+          rfqRes.organizationId ||
+          null;
         if (resolvedOrgId) {
           setDbOrgId(resolvedOrgId);
         }
@@ -159,8 +167,10 @@ export function AutoRedApp() {
         if (Array.isArray(inventoryRes.movements)) {
           setMovements(inventoryRes.movements);
         }
+        if (Array.isArray(rfqRes.requests)) {
+          setPartsRfqs(rfqRes.requests);
+        }
       } catch {
-        // Fallback offline a caché local si la API/PostgreSQL no está disponible
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw && !cancelled) {
@@ -168,6 +178,7 @@ export function AutoRedApp() {
             if (Array.isArray(parsed.orders)) setOrders(parsed.orders);
             if (Array.isArray(parsed.inventoryItems)) setInventoryItems(parsed.inventoryItems);
             if (Array.isArray(parsed.movements)) setMovements(parsed.movements);
+            if (Array.isArray(parsed.partsRfqs)) setPartsRfqs(parsed.partsRfqs);
           }
         } catch {
           // Mantener semillas iniciales
@@ -238,13 +249,15 @@ export function AutoRedApp() {
     }
 
     try {
-      const [ordersRes, inventoryRes] = await Promise.all([
+      const [ordersRes, inventoryRes, rfqRes] = await Promise.all([
         fetchOrdersFromDb(dbOrgId ?? undefined),
         fetchInventoryFromDb(dbOrgId ?? undefined),
+        fetchRfqsFromDb(dbOrgId ?? undefined),
       ]);
       setOrders(ordersRes.orders);
       setInventoryItems(inventoryRes.items);
       setMovements(inventoryRes.movements);
+      setPartsRfqs(rfqRes.requests);
     } catch {
       setOrders((prev) => prev.map((o) => ({ ...o, synced: true })));
     }
@@ -469,6 +482,63 @@ export function AutoRedApp() {
       });
   };
 
+  /** Crear solicitud RFQ y obtener su UUID real para enlace público /rfq/[uuid] */
+  const handleCreateRfqRequest = (req: PartsQuoteRequest) => {
+    const tempId = req.id;
+    setPartsRfqs((prev) => [req, ...prev]);
+
+    if (offlineMode) return;
+
+    void createRfqInDb(req, dbOrgId ?? undefined)
+      .then((persisted) => {
+        if (!persisted) return;
+        setPartsRfqs((prev) => prev.map((r) => (r.id === tempId ? persisted : r)));
+      })
+      .catch(() => {
+        // Mantener estado local si falla la red
+      });
+  };
+
+  /** Registrar oferta manual de un almacén en PostgreSQL */
+  const handleAddRfqOffer = (requestId: string, offer: PartsQuoteOffer) => {
+    const tempOfferId = offer.id;
+    setPartsRfqs((prev) =>
+      prev.map((r) =>
+        r.id === requestId ? { ...r, status: 'COMPARING', offers: [...r.offers, offer] } : r
+      )
+    );
+
+    if (offlineMode || !isValidUuid(requestId)) return;
+
+    void submitRfqOfferInDb(requestId, offer)
+      .then((persistedOffer) => {
+        if (!persistedOffer) return;
+        setPartsRfqs((prev) =>
+          prev.map((r) =>
+            r.id === requestId
+              ? {
+                  ...r,
+                  status: 'COMPARING',
+                  offers: r.offers.map((o) => (o.id === tempOfferId ? persistedOffer : o)),
+                }
+              : r
+          )
+        );
+      })
+      .catch(() => {
+        // Mantener oferta local si falla la red
+      });
+  };
+
+  const handleRefreshRfqs = async () => {
+    try {
+      const rfqRes = await fetchRfqsFromDb(dbOrgId ?? undefined);
+      setPartsRfqs(rfqRes.requests);
+    } catch {
+      // Mantener lista actual si no hay conexión
+    }
+  };
+
   /** Adjudicar cotización de almacén externo -> agrega a orden como THIRD_PARTY_BOUGHT (no descuadra Kardex) */
   const handleAwardPartsOffer = (
     requestId: string,
@@ -483,6 +553,12 @@ export function AutoRedApp() {
         r.id === requestId ? { ...r, status: 'AWARDED', awardedOfferId: offer.id } : r
       )
     );
+
+    if (!offlineMode) {
+      void awardRfqOfferInDb(requestId, offer.id, dbOrgId ?? undefined).catch(() => {
+        // Mantener adjudicación local si falla la red
+      });
+    }
 
     const linkedOrder = orders.find((o) => o.id === rfq.workOrderId);
     if (!linkedOrder) return;
@@ -1100,17 +1176,10 @@ export function AutoRedApp() {
                 orders={orders}
                 requests={partsRfqs}
                 workshopName={profile.tradeName}
-                onCreateRequest={(req) => setPartsRfqs((prev) => [req, ...prev])}
-                onAddOffer={(requestId, offer) =>
-                  setPartsRfqs((prev) =>
-                    prev.map((r) =>
-                      r.id === requestId
-                        ? { ...r, status: 'COMPARING', offers: [...r.offers, offer] }
-                        : r
-                    )
-                  )
-                }
+                onCreateRequest={handleCreateRfqRequest}
+                onAddOffer={handleAddRfqOffer}
                 onAwardOffer={handleAwardPartsOffer}
+                onRefreshRequests={handleRefreshRfqs}
               />
             )}
 

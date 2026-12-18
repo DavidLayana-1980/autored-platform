@@ -1,14 +1,27 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Award, Check, Copy, Plus, ShoppingCart } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Award,
+  Check,
+  Copy,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  ShoppingCart,
+} from 'lucide-react';
+import { isValidUuid } from '@/lib/workshopApi';
 import { WorkOrder } from '@/types/autored';
 import {
   PartQuality,
   PartsQuoteOffer,
   PartsQuoteRequest,
 } from '@/types/autored-extended';
-import { formatUsd } from '@/utils/whatsapp';
+import { buildRfqSupplierMessage, formatUsd } from '@/utils/whatsapp';
+
+function createTempRfqId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
 
 interface PartsRfqViewProps {
   orders: WorkOrder[];
@@ -21,6 +34,7 @@ interface PartsRfqViewProps {
     offer: PartsQuoteOffer,
     retailPriceToClient: number
   ) => void;
+  onRefreshRequests?: () => Promise<void> | void;
 }
 
 const QUALITY_LABELS: Record<PartQuality, string> = {
@@ -36,11 +50,12 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
   onCreateRequest,
   onAddOffer,
   onAwardOffer,
+  onRefreshRequests,
 }) => {
   const [selectedRfqId, setSelectedRfqId] = useState<string>(requests[0]?.id ?? '');
   const [showNewRfq, setShowNewRfq] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [markupPct, setMarkupPct] = useState('35');
+  const [refreshing, setRefreshing] = useState(false);
 
   // Nueva solicitud
   const [orderId, setOrderId] = useState<string>(orders[0]?.id ?? '');
@@ -48,7 +63,10 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
   const [oemCode, setOemCode] = useState('');
   const [quantity, setQuantity] = useState('1');
 
-  // Registrar oferta de un almacén
+  // Margen deseado al incorporar a la orden
+  const [markupPct, setMarkupPct] = useState('35');
+
+  // Nueva oferta recibida de un almacén
   const [supplierName, setSupplierName] = useState('');
   const [supplierCity, setSupplierCity] = useState('Quito');
   const [brandOffered, setBrandOffered] = useState('');
@@ -57,43 +75,50 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
   const [deliveryHours, setDeliveryHours] = useState('2');
   const [warrantyMonths, setWarrantyMonths] = useState('6');
 
-  const activeRfq = requests.find((r) => r.id === selectedRfqId) ?? requests[0];
+  const effectiveOrderId = orders.some((o) => o.id === orderId)
+    ? orderId
+    : (orders[0]?.id ?? '');
 
-  const lowestCost =
-    activeRfq && activeRfq.offers.length > 0
-      ? Math.min(...activeRfq.offers.map((o) => o.unitCost))
-      : null;
+  const activeRfq = useMemo(
+    () => requests.find((r) => r.id === selectedRfqId) ?? requests[0],
+    [requests, selectedRfqId]
+  );
 
-  const fastestHours =
-    activeRfq && activeRfq.offers.length > 0
-      ? Math.min(...activeRfq.offers.map((o) => o.deliveryHours))
-      : null;
+  const lowestCostOfferId = useMemo(() => {
+    if (!activeRfq || activeRfq.offers.length === 0) return null;
+    return activeRfq.offers.reduce((best, cur) =>
+      cur.unitCost < best.unitCost ? cur : best
+    ).id;
+  }, [activeRfq]);
+
+  const fastestOfferId = useMemo(() => {
+    if (!activeRfq || activeRfq.offers.length === 0) return null;
+    return activeRfq.offers.reduce((best, cur) =>
+      cur.deliveryHours < best.deliveryHours ? cur : best
+    ).id;
+  }, [activeRfq]);
 
   const handleCreateRfq = (e: React.FormEvent) => {
     e.preventDefault();
-    const linked = orders.find((o) => o.id === orderId);
-    if (!linked || !partDescription.trim()) return;
+    const order = orders.find((o) => o.id === effectiveOrderId);
+    if (!order || !partDescription.trim()) return;
 
-    const vehicleRef = linked.asset.plateDisplay
-      ? `${linked.asset.brand} ${linked.asset.model} ${linked.asset.year ?? ''} (${linked.asset.plateDisplay})`
-      : `${linked.asset.brand} ${linked.asset.model}`;
-
-    const newReq: PartsQuoteRequest = {
-      id: `rfq-${Date.now()}`,
-      workOrderId: linked.id,
-      orderNumber: linked.orderNumber,
-      vehicleReference: vehicleRef.trim(),
+    const newRfq: PartsQuoteRequest = {
+      id: createTempRfqId('rfq'),
+      workOrderId: order.id,
+      orderNumber: order.orderNumber,
+      vehicleReference: `${order.asset.brand} ${order.asset.model} ${order.asset.year ?? ''} ${order.asset.fuelType ?? ''}`.trim(),
       partDescription: partDescription.trim(),
       oemCode: oemCode.trim() || undefined,
       quantity: Math.max(1, Number(quantity) || 1),
       status: 'OPEN',
-      suggestedMarkupPct: Math.max(0, Number(markupPct) || 30),
+      suggestedMarkupPct: 35,
       offers: [],
       createdAt: new Date().toISOString(),
     };
 
-    onCreateRequest(newReq);
-    setSelectedRfqId(newReq.id);
+    onCreateRequest(newRfq);
+    setSelectedRfqId(newRfq.id);
     setPartDescription('');
     setOemCode('');
     setQuantity('1');
@@ -103,37 +128,48 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
   const handleAddOfferSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRfq || !supplierName.trim() || !unitCost) return;
+
     onAddOffer(activeRfq.id, {
-      id: `off-${Date.now()}`,
+      id: createTempRfqId('off'),
       supplierName: supplierName.trim(),
       supplierCity: supplierCity.trim() || 'Quito',
       supplierWhatsapp: '593990000000',
       brandOffered: brandOffered.trim() || 'Por confirmar',
       quality,
-      unitCost: Math.max(0, Number(unitCost) || 0),
+      unitCost: Math.max(0.01, Number(unitCost) || 0),
       deliveryHours: Math.max(1, Number(deliveryHours) || 2),
-      warrantyMonths: Math.max(0, Number(warrantyMonths) || 6),
+      warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
       inStock: true,
     });
+
     setSupplierName('');
     setBrandOffered('');
     setUnitCost('');
   };
 
   const handleCopySupplierWhatsApp = (rfq: PartsQuoteRequest) => {
-    const msg = [
-      `Hola, te escribe *${workshopName}*. Necesitamos cotizar el siguiente repuesto:`,
-      `• Repuesto: ${rfq.partDescription} (Cant: ${rfq.quantity})`,
-      rfq.oemCode ? `• Código OEM / Ref: ${rfq.oemCode}` : null,
-      `• Vehículo: ${rfq.vehicleReference}`,
-      `Por favor indícanos marca (original / alterno), precio taller, garantía y tiempo de entrega.`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const msg = buildRfqSupplierMessage({
+      requestId: rfq.id,
+      workshopName,
+      partDescription: rfq.partDescription,
+      quantity: rfq.quantity,
+      oemCode: rfq.oemCode,
+      vehicleReference: rfq.vehicleReference,
+    });
 
     navigator.clipboard?.writeText(msg).catch(() => {});
     setCopiedId(rfq.id);
     window.setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleRefresh = async () => {
+    if (!onRefreshRequests) return;
+    setRefreshing(true);
+    try {
+      await onRefreshRequests();
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const computeRetailPrice = (cost: number) => {
@@ -149,17 +185,31 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
             Cotizaciones con Almacenes de Repuestos
           </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Compara original vs. alterno, tiempo de entrega y garantía. Al adjudicar, se agrega directo a la orden como repuesto de tercero sin descuadrar tu Kardex.
+            Compara original vs. alterno, tiempo de entrega y garantía. Al adjudicar, se agrega
+            directo a la orden como repuesto de tercero sin descuadrar tu Kardex.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowNewRfq((v) => !v)}
-          className="min-h-[44px] px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          Nueva solicitud
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {onRefreshRequests && (
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing}
+              className="min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-blue-700' : ''}`} />
+              Actualizar ofertas
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowNewRfq((v) => !v)}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            Nueva solicitud
+          </button>
+        </div>
       </div>
 
       {showNewRfq && (
@@ -172,13 +222,14 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <select
-              value={orderId}
+              value={effectiveOrderId}
               onChange={(e) => setOrderId(e.target.value)}
               className="min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
             >
               {orders.map((o) => (
                 <option key={o.id} value={o.id}>
-                  {o.orderNumber} · {o.asset.plateDisplay ?? 'MESÓN'} ({o.asset.brand} {o.asset.model})
+                  {o.orderNumber} · {o.asset.plateDisplay ?? 'MESÓN'} ({o.asset.brand}{' '}
+                  {o.asset.model})
                 </option>
               ))}
             </select>
@@ -276,7 +327,8 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <p className="text-xs text-slate-500">
-                    Orden <strong className="font-mono text-slate-900">{activeRfq.orderNumber}</strong> ·{' '}
+                    Orden{' '}
+                    <strong className="font-mono text-slate-900">{activeRfq.orderNumber}</strong> ·{' '}
                     {activeRfq.vehicleReference}
                     {activeRfq.oemCode ? ` · OEM ${activeRfq.oemCode}` : ''}
                   </p>
@@ -284,18 +336,33 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
                     {activeRfq.partDescription} (x{activeRfq.quantity})
                   </h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopySupplierWhatsApp(activeRfq)}
-                  className="min-h-[42px] px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-semibold hover:bg-emerald-100 flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  {copiedId === activeRfq.id ? (
-                    <Check className="w-4 h-4" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
+                <div className="flex flex-wrap items-center gap-2">
+                  {isValidUuid(activeRfq.id) && (
+                    <a
+                      href={`/rfq/${activeRfq.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-4 h-4 text-blue-700" />
+                      Abrir enlace almacén
+                    </a>
                   )}
-                  {copiedId === activeRfq.id ? 'Copiado para almacenes' : 'Copiar pedido WhatsApp'}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopySupplierWhatsApp(activeRfq)}
+                    className="min-h-[42px] px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-semibold hover:bg-emerald-100 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {copiedId === activeRfq.id ? (
+                      <Check className="w-4 h-4" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                    {copiedId === activeRfq.id
+                      ? 'Copiado para almacenes'
+                      : 'Copiar pedido WhatsApp'}
+                  </button>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 text-xs">
@@ -330,19 +397,20 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
 
               {activeRfq.offers.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-500">
-                  Aún no hay ofertas registradas. Copia el texto de WhatsApp, envíalo a tus almacenes y carga abajo sus cotizaciones.
+                  Aún no llegan ofertas. Copia el enlace por WhatsApp a tus almacenes o registra
+                  una cotización manualmente abajo.
                 </div>
               ) : (
                 activeRfq.offers.map((offer) => {
-                  const isAwarded = activeRfq.awardedOfferId === offer.id;
                   const retail = computeRetailPrice(offer.unitCost);
-                  const isLowest = lowestCost === offer.unitCost;
-                  const isFastest = fastestHours === offer.deliveryHours;
+                  const isLowest = offer.id === lowestCostOfferId;
+                  const isFastest = offer.id === fastestOfferId;
+                  const isAwarded = activeRfq.awardedOfferId === offer.id;
 
                   return (
                     <div
                       key={offer.id}
-                      className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                      className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
                         isAwarded ? 'bg-emerald-50/50' : ''
                       }`}
                     >
@@ -364,7 +432,9 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
                           {isFastest && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-slate-900 font-semibold">Entrega más rápida</span>
+                              <span className="text-slate-900 font-semibold">
+                                Entrega más rápida
+                              </span>
                             </>
                           )}
                         </div>
@@ -378,13 +448,13 @@ export const PartsRfqView: React.FC<PartsRfqViewProps> = ({
                       <div className="flex items-center justify-between md:justify-end gap-4 shrink-0">
                         <div className="text-left md:text-right">
                           <p className="text-xs text-slate-500 font-mono tabular-nums">
-                            Costo: <strong className="text-slate-900">{formatUsd(offer.unitCost)}</strong>
+                            Costo:{' '}
+                            <strong className="text-slate-900">{formatUsd(offer.unitCost)}</strong>
                           </p>
                           <p className="text-sm font-mono font-bold text-blue-800 tabular-nums">
                             PVP: {formatUsd(retail)}
                           </p>
                         </div>
-
                         {isAwarded ? (
                           <span className="min-h-[40px] px-3 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap">
                             <Award className="w-4 h-4" />

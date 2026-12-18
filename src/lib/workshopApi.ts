@@ -4,7 +4,11 @@ import {
   SubWorkOrder,
   WorkOrder,
 } from '@/types/autored';
-import { InventoryMovement } from '@/types/autored-extended';
+import {
+  InventoryMovement,
+  PartsQuoteOffer,
+  PartsQuoteRequest,
+} from '@/types/autored-extended';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -22,6 +26,11 @@ export interface InventoryApiResponse {
   organizationId: string;
   items: InventoryItemWithWarehouse[];
   movements: InventoryMovement[];
+}
+
+export interface RfqApiResponse {
+  organizationId: string;
+  requests: PartsQuoteRequest[];
 }
 
 export interface SyncOrderDiffOptions {
@@ -325,6 +334,104 @@ export async function registerInventoryPurchaseInDb(params: {
     }),
   });
   return parseJsonOrThrow<{ nextStock?: number; nextAvg?: number }>(res);
+}
+
+export async function fetchRfqsFromDb(organizationId?: string): Promise<RfqApiResponse> {
+  const qs = organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : '';
+  const res = await fetch(`/api/rfq${qs}`, { cache: 'no-store' });
+  const raw = await parseJsonOrThrow<{
+    organizationId: string;
+    requests: Array<
+      Omit<PartsQuoteRequest, 'status' | 'suggestedMarkupPct'> & {
+        status: 'OPEN' | 'COMPARING' | 'AWARDED' | 'CANCELLED';
+      }
+    >;
+  }>(res);
+
+  return {
+    organizationId: raw.organizationId,
+    requests: raw.requests.map((r) => ({
+      ...r,
+      status: r.status === 'CANCELLED' ? 'OPEN' : r.status,
+      suggestedMarkupPct: 35,
+    })),
+  };
+}
+
+export async function createRfqInDb(
+  rfq: PartsQuoteRequest,
+  organizationId?: string
+): Promise<PartsQuoteRequest | null> {
+  if (!isValidUuid(rfq.workOrderId)) return null;
+  const res = await fetch('/api/rfq', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      organizationId,
+      workOrderId: rfq.workOrderId,
+      partDescription: rfq.partDescription,
+      oemCode: rfq.oemCode,
+      quantity: rfq.quantity,
+      vehicleReference: rfq.vehicleReference,
+    }),
+  });
+
+  const data = await parseJsonOrThrow<{
+    request: { id: string; createdAt?: string };
+  }>(res);
+
+  return {
+    ...rfq,
+    id: data.request.id,
+    createdAt: data.request.createdAt ?? rfq.createdAt,
+  };
+}
+
+export async function submitRfqOfferInDb(
+  requestId: string,
+  offer: PartsQuoteOffer
+): Promise<PartsQuoteOffer | null> {
+  if (!isValidUuid(requestId)) return null;
+  const res = await fetch(`/api/public/rfq/${encodeURIComponent(requestId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      supplierName: offer.supplierName,
+      supplierCity: offer.supplierCity,
+      supplierWhatsapp: offer.supplierWhatsapp || '0990000000',
+      brandOffered: offer.brandOffered,
+      quality: offer.quality,
+      unitCost: offer.unitCost,
+      deliveryHours: offer.deliveryHours,
+      warrantyMonths: offer.warrantyMonths,
+      inStock: offer.inStock,
+      notes: offer.notes,
+    }),
+  });
+
+  const data = await parseJsonOrThrow<{
+    offer: PartsQuoteOffer;
+  }>(res);
+
+  return data.offer;
+}
+
+export async function awardRfqOfferInDb(
+  requestId: string,
+  awardedOfferId: string,
+  organizationId?: string
+): Promise<void> {
+  if (!isValidUuid(requestId) || !isValidUuid(awardedOfferId)) return;
+  const res = await fetch('/api/rfq', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      organizationId,
+      requestId,
+      awardedOfferId,
+    }),
+  });
+  await parseJsonOrThrow<unknown>(res);
 }
 
 export async function decideClientLineInDb(
