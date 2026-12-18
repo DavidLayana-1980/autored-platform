@@ -17,9 +17,11 @@ import type {
   AssetType,
   CompressedPhoto,
   PartOrigin,
+  SubOrderStatus,
   TrafficLight,
   UsageUnit,
   WorkOrder,
+  WorkOrderStatus,
   WorkflowMode,
 } from '@/types/autored';
 import { formatPlateDisplay, normalizePlate } from '@/utils/whatsapp';
@@ -85,12 +87,15 @@ export async function GET(request: NextRequest) {
         ? inspRows.filter((i) => i.technicalRecordId === tech.id)
         : [];
 
+      const normalizedStatus: WorkOrderStatus =
+        order.status === 'CANCELLED' ? 'DELIVERED' : order.status;
+
       return {
         id: order.id,
         orderNumber: order.orderNumber,
         organizationId: order.organizationId,
         workflowMode: order.workflowMode,
-        status: order.status,
+        status: normalizedStatus,
         stageName: order.stageName ?? undefined,
         asset: {
           id: asset.id,
@@ -162,25 +167,34 @@ export async function GET(request: NextRequest) {
           referenceCode: p.referenceCode ?? undefined,
           paidAt: p.paidAt.toISOString(),
         })),
-        subOrders: orderSubs.map((s) => ({
-          id: s.id,
-          guestToken: s.guestToken,
-          partnerName: s.partnerName,
-          partnerWhatsapp: s.partnerWhatsapp,
-          hideCustomerIdentity: s.hideCustomerIdentity,
-          componentDescription: s.componentDescription,
-          technicalBrief: s.technicalBrief,
-          originPhotos: Array.isArray(s.originPhotos)
-            ? (s.originPhotos as CompressedPhoto[])
-            : [],
-          partnerReport: s.partnerReport ?? undefined,
-          partnerPhotos: Array.isArray(s.partnerPhotos)
-            ? (s.partnerPhotos as CompressedPhoto[])
-            : [],
-          partnerCost: s.partnerCost !== null ? Number(s.partnerCost) : null,
-          status: s.status,
-          createdAt: s.createdAt.toISOString(),
-        })),
+        subOrders: orderSubs.map((s) => {
+          const normalizedSubStatus: SubOrderStatus =
+            s.status === 'RECEIVED_BY_PARTNER'
+              ? 'IN_PROGRESS'
+              : s.status === 'RETURNED'
+                ? 'READY'
+                : s.status;
+
+          return {
+            id: s.id,
+            guestToken: s.guestToken,
+            partnerName: s.partnerName,
+            partnerWhatsapp: s.partnerWhatsapp,
+            hideCustomerIdentity: s.hideCustomerIdentity,
+            componentDescription: s.componentDescription,
+            technicalBrief: s.technicalBrief,
+            originPhotos: Array.isArray(s.originPhotos)
+              ? (s.originPhotos as CompressedPhoto[])
+              : [],
+            partnerReport: s.partnerReport ?? undefined,
+            partnerPhotos: Array.isArray(s.partnerPhotos)
+              ? (s.partnerPhotos as CompressedPhoto[])
+              : [],
+            partnerCost: s.partnerCost !== null ? Number(s.partnerCost) : null,
+            status: normalizedSubStatus,
+            createdAt: s.createdAt.toISOString(),
+          };
+        }),
         internalLedger: {
           partsActualCost: ledger ? Number(ledger.partsActualCost) : 0,
           privateNotes: ledger?.privateNotes ?? '',

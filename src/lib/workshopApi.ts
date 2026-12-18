@@ -53,30 +53,99 @@ export async function createOrderInDb(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       organizationId: organizationId ?? order.organizationId,
-      order,
+      workflowMode: order.workflowMode,
+      stageName: order.stageName,
+      assignedTechnician: order.assignedTechnician,
+      usageReading: order.usageReading,
+      usageUnit: order.usageUnit,
+      fuelLevelPct: order.fuelLevelPct,
+      customer: {
+        fullName: order.customer.fullName,
+        whatsappPhone: order.customer.whatsappPhone,
+        idNumber: order.customer.idNumber,
+      },
+      asset: {
+        assetType: order.asset.assetType,
+        plate: order.asset.plateDisplay ?? order.asset.plateNormalized,
+        vin: order.asset.vin,
+        brand: order.asset.brand,
+        model: order.asset.model,
+        year: order.asset.year,
+        fuelType: order.asset.fuelType,
+        color: order.asset.color,
+        componentCategory: order.asset.componentCategory,
+        componentSerial: order.asset.componentSerial,
+      },
+      customerComplaint: order.technical.customerComplaint,
+      photos: order.technical.photos,
+      inspectionItems: order.technical.inspectionItems.map((item) => ({
+        code: item.code,
+        label: item.label,
+        systemGroup: item.systemGroup,
+        condition: item.condition,
+        note: item.note,
+      })),
+      initialLines: order.commercialLines.map((line) => ({
+        catalogCode: line.catalogCode,
+        lineType: line.lineType,
+        description: line.description,
+        partOrigin: line.partOrigin,
+        warrantyMonths: line.warrantyMonths,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+      })),
     }),
   });
-  const data = await parseJsonOrThrow<{ order: WorkOrder }>(res);
-  return data.order;
+
+  const created = await parseJsonOrThrow<{
+    id: string;
+    orderNumber: string;
+    clientShareToken: string;
+    passportToken: string;
+  }>(res);
+
+  try {
+    const fresh = await fetchOrdersFromDb(organizationId ?? order.organizationId);
+    const hydrated = fresh.orders.find((o) => o.id === created.id);
+    if (hydrated) return hydrated;
+  } catch {
+    // Fallback al objeto actualizado localmente con el UUID real creado
+  }
+
+  return {
+    ...order,
+    id: created.id,
+    orderNumber: created.orderNumber,
+    clientShareToken: created.clientShareToken,
+    asset: {
+      ...order.asset,
+      passportToken: created.passportToken,
+    },
+    synced: true,
+  };
 }
 
 export async function patchOrderInDb(
   orderId: string,
   payload: Record<string, unknown>
-): Promise<WorkOrder | null> {
+): Promise<{
+  ok?: boolean;
+  createdLine?: { id: string } | null;
+  createdPayment?: { id: string } | null;
+  createdSubOrder?: { id: string; guestToken?: string } | null;
+} | null> {
   if (!isValidUuid(orderId)) return null;
   const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  const data = await parseJsonOrThrow<{ order?: WorkOrder }>(res);
-  return data.order ?? null;
+  return parseJsonOrThrow(res);
 }
 
 /**
- * Envía a PostgreSQL únicamente los cambios reales entre la versión previa
- * y la nueva de la orden (campos base, líneas nuevas, pagos, subórdenes y capa 3).
+ * Envía a PostgreSQL los cambios entre prevOrder y nextOrder usando el contrato
+ * exacto de PATCH /api/orders/[id] (cabecera, técnica, ledger y altas de líneas/pagos/subórdenes).
  */
 export async function syncOrderDiffToDb(
   prevOrder: WorkOrder,
@@ -85,33 +154,88 @@ export async function syncOrderDiffToDb(
 ): Promise<WorkOrder | null> {
   if (!isValidUuid(nextOrder.id)) return null;
 
-  const prevLineIds = new Set(prevOrder.commercialLines.map((l) => l.id));
-  const addedLines = nextOrder.commercialLines
-    .filter((l) => !prevLineIds.has(l.id))
-    .map((line) => ({
-      ...line,
-      inventoryItemId: options?.inventoryItemIdByLineId?.[line.id],
-    }));
-
-  const prevPaymentIds = new Set(prevOrder.payments.map((p) => p.id));
-  const addedPayments = nextOrder.payments.filter((p) => !prevPaymentIds.has(p.id));
-
-  const prevSubIds = new Set(prevOrder.subOrders.map((s) => s.id));
-  const addedSubOrders = nextOrder.subOrders.filter((s) => !prevSubIds.has(s.id));
-
-  return patchOrderInDb(nextOrder.id, {
+  await patchOrderInDb(nextOrder.id, {
     status: nextOrder.status,
     stageName: nextOrder.stageName ?? null,
     assignedTechnician: nextOrder.assignedTechnician,
-    billingDocType: nextOrder.billingDocType,
     nextServiceDate: nextOrder.nextServiceDate ?? null,
     nextServiceKm: nextOrder.nextServiceKm ?? null,
-    technical: nextOrder.technical,
-    internalLedger: nextOrder.internalLedger,
-    addedLines,
-    addedPayments,
-    addedSubOrders,
+    technical: {
+      customerComplaint: nextOrder.technical.customerComplaint,
+      technicalDiagnosis: nextOrder.technical.technicalDiagnosis,
+      dtcCodes: nextOrder.technical.dtcCodes,
+      photos: nextOrder.technical.photos,
+      shareInPassport: nextOrder.technical.shareInPassport,
+    },
+    internalLedger: {
+      partsActualCost: nextOrder.internalLedger.partsActualCost,
+      privateNotes: nextOrder.internalLedger.privateNotes,
+      supplierNotes: nextOrder.internalLedger.supplierNotes,
+    },
   });
+
+  const prevLineMap = new Map(prevOrder.commercialLines.map((l) => [l.id, l]));
+  const addedLines = nextOrder.commercialLines.filter((l) => !prevLineMap.has(l.id));
+  for (const line of addedLines) {
+    await patchOrderInDb(nextOrder.id, {
+      addLine: {
+        catalogCode: line.catalogCode,
+        lineType: line.lineType,
+        description: line.description,
+        partOrigin: line.partOrigin,
+        inventoryItemId: options?.inventoryItemIdByLineId?.[line.id],
+        warrantyMonths: line.warrantyMonths,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+      },
+    });
+  }
+
+  for (const line of nextOrder.commercialLines) {
+    const prevLine = prevLineMap.get(line.id);
+    if (prevLine && prevLine.approvalState !== line.approvalState && isValidUuid(line.id)) {
+      await patchOrderInDb(nextOrder.id, {
+        updateLineApproval: {
+          lineId: line.id,
+          approvalState: line.approvalState,
+        },
+      });
+    }
+  }
+
+  const prevPaymentIds = new Set(prevOrder.payments.map((p) => p.id));
+  const addedPayments = nextOrder.payments.filter((p) => !prevPaymentIds.has(p.id));
+  for (const payment of addedPayments) {
+    await patchOrderInDb(nextOrder.id, {
+      addPayment: {
+        method: payment.method,
+        amount: payment.amount,
+        referenceCode: payment.referenceCode,
+      },
+    });
+  }
+
+  const prevSubIds = new Set(prevOrder.subOrders.map((s) => s.id));
+  const addedSubOrders = nextOrder.subOrders.filter((s) => !prevSubIds.has(s.id));
+  for (const sub of addedSubOrders) {
+    await patchOrderInDb(nextOrder.id, {
+      addSubOrder: {
+        partnerName: sub.partnerName,
+        partnerWhatsapp: sub.partnerWhatsapp,
+        hideCustomerIdentity: sub.hideCustomerIdentity,
+        componentDescription: sub.componentDescription,
+        technicalBrief: sub.technicalBrief,
+        partnerCost: sub.partnerCost,
+      },
+    });
+  }
+
+  if (addedLines.length > 0 || addedPayments.length > 0 || addedSubOrders.length > 0) {
+    const fresh = await fetchOrdersFromDb(nextOrder.organizationId);
+    return fresh.orders.find((o) => o.id === nextOrder.id) ?? null;
+  }
+
+  return null;
 }
 
 export async function fetchInventoryFromDb(
@@ -132,11 +256,52 @@ export async function createInventoryItemInDb(
     body: JSON.stringify({
       action: 'CREATE_ITEM',
       organizationId,
-      item,
+      sku: item.sku,
+      name: item.name,
+      category: item.category,
+      brand: item.brand,
+      compatibleModels: item.compatibleModels,
+      unit: item.unit,
+      stockOnHand: item.stockOnHand,
+      minStockAlert: item.minStockAlert,
+      averageCost: item.averageCost,
+      salePrice: item.salePrice,
+      defaultWarrantyMonths: item.defaultWarrantyMonths,
     }),
   });
-  const data = await parseJsonOrThrow<{ item: InventoryItemWithWarehouse }>(res);
-  return data.item;
+
+  const data = await parseJsonOrThrow<{
+    item: {
+      id: string;
+      sku: string;
+      name: string;
+      category: string;
+      brand?: string | null;
+      compatibleModels?: string | null;
+      unit: string;
+      stockOnHand: string | number;
+      minStockAlert: string | number;
+      averageCost: string | number;
+      salePrice: string | number;
+      defaultWarrantyMonths: number;
+    };
+  }>(res);
+
+  return {
+    id: data.item.id,
+    sku: data.item.sku,
+    name: data.item.name,
+    category: data.item.category,
+    brand: data.item.brand ?? item.brand,
+    compatibleModels: data.item.compatibleModels ?? item.compatibleModels,
+    unit: data.item.unit,
+    stockOnHand: Number(data.item.stockOnHand),
+    minStockAlert: Number(data.item.minStockAlert),
+    averageCost: Number(data.item.averageCost),
+    salePrice: Number(data.item.salePrice),
+    defaultWarrantyMonths: data.item.defaultWarrantyMonths,
+    warehouse: item.warehouse || 'Bodega Principal',
+  };
 }
 
 export async function registerInventoryPurchaseInDb(params: {
@@ -145,17 +310,21 @@ export async function registerInventoryPurchaseInDb(params: {
   quantity: number;
   unitCost: number;
   notes: string;
-}): Promise<{ item?: InventoryItemWithWarehouse; movement?: InventoryMovement } | null> {
+}): Promise<{ nextStock?: number; nextAvg?: number } | null> {
   if (!isValidUuid(params.itemId)) return null;
   const res = await fetch('/api/inventory', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       action: 'PURCHASE_IN',
-      ...params,
+      organizationId: params.organizationId,
+      inventoryItemId: params.itemId,
+      quantity: params.quantity,
+      unitCost: params.unitCost,
+      notes: params.notes,
     }),
   });
-  return parseJsonOrThrow<{ item?: InventoryItemWithWarehouse; movement?: InventoryMovement }>(res);
+  return parseJsonOrThrow<{ nextStock?: number; nextAvg?: number }>(res);
 }
 
 export async function decideClientLineInDb(
