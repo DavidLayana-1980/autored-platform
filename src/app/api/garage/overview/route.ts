@@ -411,8 +411,8 @@ export async function PATCH(request: NextRequest) {
         approvedAt: commercialLineItems.approvedAt,
       });
 
-    // Solo avanza a IN_PROGRESS si estaba esperando aprobación, no quedan pendientes y hay al menos 1 aprobado
-    if (ownershipCheck.orderStatus === 'WAITING_APPROVAL') {
+    // Solo avanza a IN_PROGRESS si estaba en AWAITING_APPROVAL, no quedan pendientes y hay al menos 1 aprobado
+    if (ownershipCheck.orderStatus === 'AWAITING_APPROVAL') {
       const [pendingRemaining, approvedRows] = await Promise.all([
         db
           .select({ id: commercialLineItems.id })

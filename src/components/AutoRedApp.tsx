@@ -1,12 +1,14 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Building2,
   ChevronRight,
   ClipboardList,
   CloudOff,
   ExternalLink,
+  LogOut,
   Network,
   Package,
   Plus,
@@ -14,8 +16,10 @@ import {
   RefreshCw,
   Search,
   Sliders,
+  Users,
 } from 'lucide-react';
 import { AccountingBillingView } from '@/components/AccountingBillingView';
+import { TeamRolesModal, type WorkshopRole } from '@/components/auth/TeamRolesModal';
 import { ClientApprovalView } from '@/components/ClientApprovalView';
 import { FleetsView } from '@/components/FleetsView';
 import { InventoryView } from '@/components/InventoryView';
@@ -76,7 +80,7 @@ import {
 } from '@/types/autored-extended';
 import { formatUsd, normalizePlate } from '@/utils/whatsapp';
 
-const STORAGE_KEY = 'autored_ecuador_state_v2';
+const STORAGE_KEY_PREFIX = 'autored_ecuador_state_v2';
 
 type MainSection = 'ORDERS' | 'INVENTORY' | 'FLEETS' | 'BILLING' | 'NETWORK';
 type NetworkTab = 'SUBORDERS' | 'RFQ' | 'DIRECTORY' | 'LIBRARY';
@@ -90,7 +94,27 @@ type ActiveRoute =
 
 type OrderFilter = 'ALL' | 'ACTIVE' | 'AWAITING_APPROVAL' | 'BENCH_PARTS';
 
+interface WorkshopSessionUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: WorkshopRole;
+  organizationId: string | null;
+}
+
+const ROLE_LABELS: Record<WorkshopRole, string> = {
+  WORKSHOP_OWNER: 'Dueño',
+  WORKSHOP_ADVISOR: 'Asesor',
+  WORKSHOP_TECHNICIAN: 'Técnico',
+};
+
 export function AutoRedApp() {
+  const router = useRouter();
+  const [sessionUser, setSessionUser] = useState<WorkshopSessionUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [showTeamModal, setShowTeamModal] = useState(false);
+
   const [dbOrgId, setDbOrgId] = useState<string | null>(null);
   const [profile, setProfile] = useState<WorkshopProfile>(WORKSHOP_PRESETS.DIAGNOSTIC);
   const [fiscalSettings, setFiscalSettings] = useState<FiscalProfileSettings>({
@@ -99,7 +123,6 @@ export function AutoRedApp() {
     sriEnabled: true,
     isPublicListed: true,
   });
-
   const [orders, setOrders] = useState<WorkOrder[]>(INITIAL_ORDERS);
   const [inventoryItems, setInventoryItems] =
     useState<InventoryItemWithWarehouse[]>(INITIAL_INVENTORY);
@@ -110,8 +133,8 @@ export function AutoRedApp() {
   const [insuranceClaims, setInsuranceClaims] =
     useState<InsuranceClaim[]>(INITIAL_INSURANCE_CLAIMS);
   const [libraryDocs, setLibraryDocs] = useState<PrivateLibraryDoc[]>(INITIAL_PRIVATE_LIBRARY);
-
   const hydratedRef = useRef(false);
+
   const [route, setRoute] = useState<ActiveRoute>({ type: 'SECTION', section: 'ORDERS' });
   const [networkTab, setNetworkTab] = useState<NetworkTab>('SUBORDERS');
   const [searchQuery, setSearchQuery] = useState('');
@@ -121,71 +144,121 @@ export function AutoRedApp() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
 
-  // Carga inicial desde PostgreSQL (con caché local secundaria para perfil/módulos en transición)
+  // Verificación de sesión + carga inicial desde PostgreSQL
   useEffect(() => {
     let cancelled = false;
 
     const hydrate = async () => {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw && !cancelled) {
-          const parsed = JSON.parse(raw);
-          if (parsed.profile) setProfile(parsed.profile);
-          if (parsed.fiscalSettings) setFiscalSettings(parsed.fiscalSettings);
-          if (parsed.billingDocs) setBillingDocs(parsed.billingDocs);
-          if (parsed.fleets) setFleets(parsed.fleets);
-          if (parsed.insuranceClaims) setInsuranceClaims(parsed.insuranceClaims);
-          if (parsed.libraryDocs) setLibraryDocs(parsed.libraryDocs);
-        }
-      } catch {
-        // Ignorar si no existe caché local válida
-      }
-
-      try {
-        const [ordersRes, inventoryRes, rfqRes] = await Promise.all([
-          fetchOrdersFromDb(),
-          fetchInventoryFromDb(),
-          fetchRfqsFromDb(),
-        ]);
+        const meRes = await fetch('/api/auth/me', { cache: 'no-store' });
+        const meData = (await meRes.json().catch(() => ({}))) as {
+          authenticated?: boolean;
+          user?: {
+            id: string;
+            email: string;
+            fullName: string;
+            role: WorkshopRole | 'GARAGE_OWNER';
+            organizationId: string | null;
+          } | null;
+        };
 
         if (cancelled) return;
 
-        const resolvedOrgId =
-          ordersRes.organizationId ||
-          inventoryRes.organizationId ||
-          rfqRes.organizationId ||
-          null;
-        if (resolvedOrgId) {
-          setDbOrgId(resolvedOrgId);
+        if (!meRes.ok || !meData.authenticated || !meData.user) {
+          router.replace('/login');
+          return;
         }
-        if (Array.isArray(ordersRes.orders)) {
-          setOrders(ordersRes.orders);
+
+        if (meData.user.role === 'GARAGE_OWNER') {
+          router.replace('/garage');
+          return;
         }
-        if (Array.isArray(inventoryRes.items)) {
-          setInventoryItems(inventoryRes.items);
+
+        const confirmedUser: WorkshopSessionUser = {
+          id: meData.user.id,
+          email: meData.user.email,
+          fullName: meData.user.fullName,
+          role: meData.user.role,
+          organizationId: meData.user.organizationId,
+        };
+
+        setSessionUser(confirmedUser);
+        if (confirmedUser.organizationId) {
+          setDbOrgId(confirmedUser.organizationId);
         }
-        if (Array.isArray(inventoryRes.movements)) {
-          setMovements(inventoryRes.movements);
-        }
-        if (Array.isArray(rfqRes.requests)) {
-          setPartsRfqs(rfqRes.requests);
-        }
-      } catch {
+
+        const storageKey = `${STORAGE_KEY_PREFIX}_${confirmedUser.organizationId ?? confirmedUser.id}`;
+
         try {
-          const raw = localStorage.getItem(STORAGE_KEY);
+          const raw = localStorage.getItem(storageKey);
           if (raw && !cancelled) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed.orders)) setOrders(parsed.orders);
-            if (Array.isArray(parsed.inventoryItems)) setInventoryItems(parsed.inventoryItems);
-            if (Array.isArray(parsed.movements)) setMovements(parsed.movements);
-            if (Array.isArray(parsed.partsRfqs)) setPartsRfqs(parsed.partsRfqs);
+            if (parsed.profile) setProfile(parsed.profile);
+            if (parsed.fiscalSettings) setFiscalSettings(parsed.fiscalSettings);
+            if (parsed.billingDocs) setBillingDocs(parsed.billingDocs);
+            if (parsed.fleets) setFleets(parsed.fleets);
+            if (parsed.insuranceClaims) setInsuranceClaims(parsed.insuranceClaims);
+            if (parsed.libraryDocs) setLibraryDocs(parsed.libraryDocs);
           }
         } catch {
-          // Mantener semillas iniciales
+          // Ignorar si no existe caché local válida
         }
-      } finally {
+
+        setAuthChecking(false);
+
+        try {
+          const isTech = confirmedUser.role === 'WORKSHOP_TECHNICIAN';
+          const [ordersRes, inventoryRes, rfqRes] = await Promise.all([
+            fetchOrdersFromDb(),
+            fetchInventoryFromDb(),
+            isTech ? Promise.resolve(null) : fetchRfqsFromDb(),
+          ]);
+
+          if (cancelled) return;
+
+          const resolvedOrgId =
+            ordersRes.organizationId ||
+            inventoryRes.organizationId ||
+            rfqRes?.organizationId ||
+            confirmedUser.organizationId ||
+            null;
+
+          if (resolvedOrgId) {
+            setDbOrgId(resolvedOrgId);
+          }
+          if (Array.isArray(ordersRes.orders)) {
+            setOrders(ordersRes.orders);
+          }
+          if (Array.isArray(inventoryRes.items)) {
+            setInventoryItems(inventoryRes.items);
+          }
+          if (Array.isArray(inventoryRes.movements)) {
+            setMovements(inventoryRes.movements);
+          }
+          if (rfqRes && Array.isArray(rfqRes.requests)) {
+            setPartsRfqs(rfqRes.requests);
+          }
+        } catch {
+          try {
+            const raw = localStorage.getItem(storageKey);
+            if (raw && !cancelled) {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed.orders)) setOrders(parsed.orders);
+              if (Array.isArray(parsed.inventoryItems)) setInventoryItems(parsed.inventoryItems);
+              if (Array.isArray(parsed.movements)) setMovements(parsed.movements);
+              if (Array.isArray(parsed.partsRfqs)) setPartsRfqs(parsed.partsRfqs);
+            }
+          } catch {
+            // Mantener semillas iniciales
+          }
+        } finally {
+          if (!cancelled) {
+            hydratedRef.current = true;
+          }
+        }
+      } catch {
         if (!cancelled) {
-          hydratedRef.current = true;
+          router.replace('/login');
         }
       }
     };
@@ -194,13 +267,14 @@ export function AutoRedApp() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    if (!hydratedRef.current) return;
+    if (!hydratedRef.current || !sessionUser) return;
     try {
+      const storageKey = `${STORAGE_KEY_PREFIX}_${sessionUser.organizationId ?? sessionUser.id}`;
       localStorage.setItem(
-        STORAGE_KEY,
+        storageKey,
         JSON.stringify({
           profile,
           fiscalSettings,
@@ -218,6 +292,7 @@ export function AutoRedApp() {
       // Ignorar cuota localStorage
     }
   }, [
+    sessionUser,
     profile,
     fiscalSettings,
     orders,
@@ -230,16 +305,31 @@ export function AutoRedApp() {
     libraryDocs,
   ]);
 
+  const userRole: WorkshopRole = sessionUser?.role ?? 'WORKSHOP_TECHNICIAN';
+  const isOwner = userRole === 'WORKSHOP_OWNER';
+  const isTechnician = userRole === 'WORKSHOP_TECHNICIAN';
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      router.replace('/login');
+      router.refresh();
+    }
+  };
+
   const pendingSyncCount = useMemo(() => orders.filter((o) => !o.synced).length, [orders]);
 
   const handleSyncOfflineQueue = async () => {
     setOfflineMode(false);
     const unsynced = orders.filter((o) => !o.synced);
-
     for (const pendingOrder of unsynced) {
       try {
         if (!isValidUuid(pendingOrder.id)) {
-          await createOrderInDb(pendingOrder, dbOrgId ?? undefined);
+          if (!isTechnician) {
+            await createOrderInDb(pendingOrder, dbOrgId ?? undefined);
+          }
         } else {
           await syncOrderDiffToDb(pendingOrder, pendingOrder);
         }
@@ -252,25 +342,27 @@ export function AutoRedApp() {
       const [ordersRes, inventoryRes, rfqRes] = await Promise.all([
         fetchOrdersFromDb(dbOrgId ?? undefined),
         fetchInventoryFromDb(dbOrgId ?? undefined),
-        fetchRfqsFromDb(dbOrgId ?? undefined),
+        isTechnician ? Promise.resolve(null) : fetchRfqsFromDb(dbOrgId ?? undefined),
       ]);
       setOrders(ordersRes.orders);
       setInventoryItems(inventoryRes.items);
       setMovements(inventoryRes.movements);
-      setPartsRfqs(rfqRes.requests);
+      if (rfqRes) {
+        setPartsRfqs(rfqRes.requests);
+      }
     } catch {
       setOrders((prev) => prev.map((o) => ({ ...o, synced: true })));
     }
   };
 
   const handleCreateOrder = (newOrder: WorkOrder) => {
+    if (isTechnician) return;
     const tempId = newOrder.id;
     const optimisticOrder: WorkOrder = {
       ...newOrder,
       organizationId: dbOrgId ?? newOrder.organizationId,
       synced: !offlineMode,
     };
-
     setOrders((prev) => [optimisticOrder, ...prev]);
     setRoute({ type: 'ORDER_DETAIL', orderId: tempId });
 
@@ -297,7 +389,6 @@ export function AutoRedApp() {
   const handleUpdateOrder = (updated: WorkOrder) => {
     const previousOrder = orders.find((o) => o.id === updated.id);
     const withSync: WorkOrder = offlineMode ? { ...updated, synced: false } : updated;
-
     setOrders((prev) => prev.map((o) => (o.id === updated.id ? withSync : o)));
 
     if (offlineMode || !previousOrder || !isValidUuid(updated.id)) return;
@@ -322,6 +413,7 @@ export function AutoRedApp() {
     orderId: string,
     item: InventoryItemWithWarehouse
   ) => {
+    if (isTechnician) return;
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder || item.stockOnHand <= 0) return;
 
@@ -369,12 +461,14 @@ export function AutoRedApp() {
           approvedAt: nowIso,
         },
       ],
-      internalLedger: {
-        ...targetOrder.internalLedger,
-        partsActualCost: Number(
-          (targetOrder.internalLedger.partsActualCost + item.averageCost).toFixed(2)
-        ),
-      },
+      internalLedger: isOwner
+        ? {
+            ...targetOrder.internalLedger,
+            partsActualCost: Number(
+              (targetOrder.internalLedger.partsActualCost + item.averageCost).toFixed(2)
+            ),
+          }
+        : targetOrder.internalLedger,
       updatedAt: nowIso,
     };
 
@@ -404,6 +498,7 @@ export function AutoRedApp() {
 
   /** Crear ítem nuevo en bodega y persistirlo en PostgreSQL */
   const handleAddInventoryItem = (item: InventoryItemWithWarehouse) => {
+    if (isTechnician) return;
     const tempId = item.id;
     setInventoryItems((prev) => [item, ...prev]);
 
@@ -427,6 +522,7 @@ export function AutoRedApp() {
     unitCost: number,
     notes: string
   ) => {
+    if (isTechnician) return;
     const target = inventoryItems.find((i) => i.id === itemId);
     if (!target) return;
 
@@ -484,6 +580,7 @@ export function AutoRedApp() {
 
   /** Crear solicitud RFQ y obtener su UUID real para enlace público /rfq/[uuid] */
   const handleCreateRfqRequest = (req: PartsQuoteRequest) => {
+    if (isTechnician) return;
     const tempId = req.id;
     setPartsRfqs((prev) => [req, ...prev]);
 
@@ -501,6 +598,7 @@ export function AutoRedApp() {
 
   /** Registrar oferta manual de un almacén en PostgreSQL */
   const handleAddRfqOffer = (requestId: string, offer: PartsQuoteOffer) => {
+    if (isTechnician) return;
     const tempOfferId = offer.id;
     setPartsRfqs((prev) =>
       prev.map((r) =>
@@ -531,6 +629,7 @@ export function AutoRedApp() {
   };
 
   const handleRefreshRfqs = async () => {
+    if (isTechnician) return;
     try {
       const rfqRes = await fetchRfqsFromDb(dbOrgId ?? undefined);
       setPartsRfqs(rfqRes.requests);
@@ -545,6 +644,7 @@ export function AutoRedApp() {
     offer: PartsQuoteOffer,
     retailPriceToClient: number
   ) => {
+    if (isTechnician) return;
     const rfq = partsRfqs.find((r) => r.id === requestId);
     if (!rfq) return;
 
@@ -578,13 +678,15 @@ export function AutoRedApp() {
           approvalState: 'PENDING',
         },
       ],
-      internalLedger: {
-        ...linkedOrder.internalLedger,
-        partsActualCost: Number(
-          (linkedOrder.internalLedger.partsActualCost + offer.unitCost * rfq.quantity).toFixed(2)
-        ),
-        supplierNotes: `${linkedOrder.internalLedger.supplierNotes ? `${linkedOrder.internalLedger.supplierNotes} | ` : ''}Adjudicado a ${offer.supplierName} (${formatUsd(offer.unitCost)} c/u)`.trim(),
-      },
+      internalLedger: isOwner
+        ? {
+            ...linkedOrder.internalLedger,
+            partsActualCost: Number(
+              (linkedOrder.internalLedger.partsActualCost + offer.unitCost * rfq.quantity).toFixed(2)
+            ),
+            supplierNotes: `${linkedOrder.internalLedger.supplierNotes ? `${linkedOrder.internalLedger.supplierNotes} | ` : ''}Adjudicado a ${offer.supplierName} (${formatUsd(offer.unitCost)} c/u)`.trim(),
+          }
+        : linkedOrder.internalLedger,
       updatedAt: new Date().toISOString(),
     });
   };
@@ -597,6 +699,7 @@ export function AutoRedApp() {
     technicalBrief: string,
     hideCustomerIdentity: boolean
   ) => {
+    if (isTechnician) return;
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder) return;
 
@@ -620,12 +723,12 @@ export function AutoRedApp() {
       subOrders: [...targetOrder.subOrders, newSub],
       updatedAt: new Date().toISOString(),
     });
+
     setRoute({ type: 'PARTNER_GUEST_LINK', orderId: targetOrder.id, subOrderId: newSub.id });
   };
 
   const handleClientDecision = (orderId: string, lineId: string, state: ApprovalState) => {
     const targetOrder = orders.find((o) => o.id === orderId);
-
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
@@ -639,9 +742,13 @@ export function AutoRedApp() {
             : l
         );
         const anyPending = nextLines.some((l) => l.approvalState === 'PENDING');
+        const anyApproved = nextLines.some((l) => l.approvalState === 'APPROVED');
         return {
           ...o,
-          status: !anyPending && o.status === 'AWAITING_APPROVAL' ? 'IN_PROGRESS' : o.status,
+          status:
+            !anyPending && anyApproved && o.status === 'AWAITING_APPROVAL'
+              ? 'IN_PROGRESS'
+              : o.status,
           commercialLines: nextLines,
           updatedAt: new Date().toISOString(),
         };
@@ -649,7 +756,6 @@ export function AutoRedApp() {
     );
 
     if (offlineMode || !targetOrder?.clientShareToken) return;
-
     void decideClientLineInDb(targetOrder.clientShareToken, lineId, state).catch(() => {
       // Mantener decisión local si no hay conexión
     });
@@ -669,7 +775,6 @@ export function AutoRedApp() {
     );
 
     if (offlineMode || !updatedSub.guestToken) return;
-
     void submitPartnerSubOrderInDb(updatedSub.guestToken, updatedSub).catch(() => {
       // Mantener actualización local si no hay conexión
     });
@@ -687,7 +792,6 @@ export function AutoRedApp() {
   const filteredOrders = useMemo(() => {
     const cleanSearch = searchQuery.trim().toLowerCase();
     const plateSearch = normalizePlate(searchQuery);
-
     return orders.filter((order) => {
       if (orderFilter === 'ACTIVE' && order.status === 'DELIVERED') return false;
       if (orderFilter === 'AWAITING_APPROVAL' && order.status !== 'AWAITING_APPROVAL') return false;
@@ -700,12 +804,10 @@ export function AutoRedApp() {
         return false;
       }
       if (!cleanSearch) return true;
-
       const plateMatch =
         order.asset.plateNormalized && plateSearch
           ? order.asset.plateNormalized.includes(plateSearch)
           : false;
-
       return (
         plateMatch ||
         order.orderNumber.toLowerCase().includes(cleanSearch) ||
@@ -738,6 +840,21 @@ export function AutoRedApp() {
     return { activeOrders, approvedSum, paidSum, lowStock };
   }, [orders, inventoryItems]);
 
+  if (authChecking || !sessionUser) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="bg-white border border-slate-200 rounded-2xl px-6 py-5 text-center space-y-2">
+          <div className="w-9 h-9 rounded-xl bg-slate-950 text-white font-bold text-sm flex items-center justify-center mx-auto">
+            AR
+          </div>
+          <p className="text-sm font-semibold text-slate-800">
+            Verificando sesión de AutoRed Talleres...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   const activeOrder =
     route.type !== 'SECTION' ? orders.find((o) => o.id === route.orderId) : undefined;
   const activeSubOrder =
@@ -750,19 +867,56 @@ export function AutoRedApp() {
     route.type === 'PASSPORT_LINK' ||
     route.type === 'PARTNER_GUEST_LINK';
 
-  const navItems: Array<{ id: MainSection; label: string }> = [
-    { id: 'ORDERS', label: 'Órdenes' },
-    { id: 'INVENTORY', label: 'Inventario' },
-    { id: 'FLEETS', label: 'Flotas' },
-    { id: 'BILLING', label: 'Caja y SRI' },
-    { id: 'NETWORK', label: 'Red' },
+  const navItems: Array<{
+    id: MainSection;
+    label: string;
+    mobileLabel: string;
+    icon: React.FC<{ className?: string }>;
+    visible: boolean;
+  }> = [
+    { id: 'ORDERS', label: 'Órdenes', mobileLabel: 'Órdenes', icon: ClipboardList, visible: true },
+    { id: 'INVENTORY', label: 'Inventario', mobileLabel: 'Stock', icon: Package, visible: true },
+    {
+      id: 'FLEETS',
+      label: 'Flotas',
+      mobileLabel: 'Flotas',
+      icon: Building2,
+      visible: !isTechnician,
+    },
+    {
+      id: 'BILLING',
+      label: 'Caja y SRI',
+      mobileLabel: 'SRI',
+      icon: Receipt,
+      visible: !isTechnician,
+    },
+    { id: 'NETWORK', label: 'Red', mobileLabel: 'Red', icon: Network, visible: true },
   ];
+
+  const visibleNavItems = navItems.filter((item) => item.visible);
+
+  const networkTabs: Array<{ id: NetworkTab; label: string; visible: boolean }> = [
+    { id: 'SUBORDERS', label: `Subórdenes (${allSubOrders.length})`, visible: !isTechnician },
+    { id: 'RFQ', label: `Almacenes RFQ (${partsRfqs.length})`, visible: !isTechnician },
+    { id: 'DIRECTORY', label: 'Directorio Verificado', visible: true },
+    { id: 'LIBRARY', label: 'Biblioteca Privada', visible: true },
+  ];
+
+  const visibleNetworkTabs = networkTabs.filter((t) => t.visible);
+  const effectiveNetworkTab: NetworkTab = visibleNetworkTabs.some((t) => t.id === networkTab)
+    ? networkTab
+    : visibleNetworkTabs[0]?.id ?? 'LIBRARY';
+
+  const currentSection: MainSection =
+    route.type === 'SECTION' && visibleNavItems.some((item) => item.id === route.section)
+      ? route.section
+      : 'ORDERS';
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
       {!isExternalShareView && (
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-8">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => setRoute({ type: 'SECTION', section: 'ORDERS' })}
@@ -771,9 +925,9 @@ export function AutoRedApp() {
               AutoRed
             </button>
 
-            <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
-              {navItems.map((item) => {
-                const isActive = route.type === 'SECTION' && route.section === item.id;
+            <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+              {visibleNavItems.map((item) => {
+                const isActive = route.type === 'SECTION' && currentSection === item.id;
                 return (
                   <button
                     key={item.id}
@@ -791,14 +945,50 @@ export function AutoRedApp() {
               })}
             </nav>
 
-            <div className="shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="hidden xl:flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs">
+                <span className="font-semibold text-slate-900 max-w-[130px] truncate">
+                  {sessionUser.fullName}
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-semibold text-[10px]">
+                  {ROLE_LABELS[sessionUser.role]}
+                </span>
+              </div>
+
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={() => setShowTeamModal(true)}
+                  className="min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap"
+                  title="Gestionar equipo y roles del taller"
+                >
+                  <Users className="w-4 h-4 text-slate-700" />
+                  <span className="hidden sm:inline">Equipo</span>
+                </button>
+              )}
+
+              {!isTechnician && (
+                <button
+                  type="button"
+                  onClick={() => setShowReception(true)}
+                  className="min-h-[40px] px-3.5 py-2 rounded-lg bg-blue-700 text-white text-xs sm:text-sm font-semibold hover:bg-blue-800 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span className="hidden sm:inline">Nueva recepción</span>
+                  <span className="sm:hidden">Nueva</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => setShowReception(true)}
-                className="min-h-[42px] px-4 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                onClick={() => void handleLogout()}
+                disabled={loggingOut}
+                className="min-h-[40px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-red-50 hover:border-red-200 text-xs font-semibold text-slate-700 hover:text-red-700 flex items-center gap-1.5"
+                title="Cerrar sesión"
+                aria-label="Cerrar sesión"
               >
-                <Plus className="w-4 h-4" />
-                Nueva recepción
+                <LogOut className="w-4 h-4" />
+                <span className="hidden lg:inline">Salir</span>
               </button>
             </div>
           </div>
@@ -806,7 +996,7 @@ export function AutoRedApp() {
       )}
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-12">
-        {route.type === 'CLIENT_LINK' && activeOrder && (
+        {route.type === 'CLIENT_LINK' && activeOrder && !isTechnician && (
           <ClientApprovalView
             order={activeOrder}
             profile={profile}
@@ -825,7 +1015,7 @@ export function AutoRedApp() {
           />
         )}
 
-        {route.type === 'PARTNER_GUEST_LINK' && activeOrder && activeSubOrder && (
+        {route.type === 'PARTNER_GUEST_LINK' && activeOrder && activeSubOrder && !isTechnician && (
           <PartnerGuestLinkView
             order={activeOrder}
             subOrder={activeSubOrder}
@@ -843,6 +1033,7 @@ export function AutoRedApp() {
             profile={profile}
             inventoryItems={inventoryItems}
             insuranceClaim={insuranceClaims.find((c) => c.workOrderId === activeOrder.id)}
+            userRole={userRole}
             onBack={() => setRoute({ type: 'SECTION', section: 'ORDERS' })}
             onUpdateOrder={handleUpdateOrder}
             onAddInventoryPartToOrder={handleAddInventoryPartToOrder}
@@ -855,12 +1046,15 @@ export function AutoRedApp() {
           />
         )}
 
-        {route.type === 'SECTION' && route.section === 'ORDERS' && (
+        {route.type === 'SECTION' && currentSection === 'ORDERS' && (
           <div className="space-y-6">
             <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
               <div>
                 <p className="text-xs text-slate-500">
-                  {profile.tradeName} · {profile.city} · RUC {profile.ruc}
+                  {profile.tradeName} · {profile.city} · RUC {profile.ruc} ·{' '}
+                  <strong className="text-slate-700">
+                    {sessionUser.fullName} ({ROLE_LABELS[sessionUser.role]})
+                  </strong>
                 </p>
                 <h1 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight mt-0.5">
                   {profile.profileLabel}
@@ -868,14 +1062,16 @@ export function AutoRedApp() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowOnboarding(true)}
-                  className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <Sliders className="w-4 h-4 text-blue-700" />
-                  Perfil taller y SRI
-                </button>
+                {isOwner && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOnboarding(true)}
+                    className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Sliders className="w-4 h-4 text-blue-700" />
+                    Perfil taller y SRI
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -903,25 +1099,33 @@ export function AutoRedApp() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div
+              className={`grid grid-cols-2 ${
+                isTechnician ? 'lg:grid-cols-2' : 'lg:grid-cols-4'
+              } gap-3 sm:gap-4`}
+            >
               <div className="bg-white border border-slate-200 rounded-xl p-4">
                 <p className="text-xs text-slate-500">Órdenes activas</p>
                 <p className="text-2xl font-mono font-bold text-slate-950 tabular-nums mt-1">
                   {metrics.activeOrders}
                 </p>
               </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <p className="text-xs text-slate-500">Aprobado por clientes</p>
-                <p className="text-2xl font-mono font-bold text-slate-950 tabular-nums mt-1">
-                  {formatUsd(metrics.approvedSum)}
-                </p>
-              </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <p className="text-xs text-slate-500">Cobrado en caja</p>
-                <p className="text-2xl font-mono font-bold text-emerald-700 tabular-nums mt-1">
-                  {formatUsd(metrics.paidSum)}
-                </p>
-              </div>
+              {!isTechnician && (
+                <>
+                  <div className="bg-white border border-slate-200 rounded-xl p-4">
+                    <p className="text-xs text-slate-500">Aprobado por clientes</p>
+                    <p className="text-2xl font-mono font-bold text-slate-950 tabular-nums mt-1">
+                      {formatUsd(metrics.approvedSum)}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-xl p-4">
+                    <p className="text-xs text-slate-500">Cobrado en caja</p>
+                    <p className="text-2xl font-mono font-bold text-emerald-700 tabular-nums mt-1">
+                      {formatUsd(metrics.paidSum)}
+                    </p>
+                  </div>
+                </>
+              )}
               <div className="bg-white border border-slate-200 rounded-xl p-4">
                 <p className="text-xs text-slate-500">Alertas stock mínimo</p>
                 <p className="text-2xl font-mono font-bold text-amber-700 tabular-nums mt-1">
@@ -1037,18 +1241,22 @@ export function AutoRedApp() {
                           ? `${order.asset.componentCategory ?? 'Pieza'} — ${order.asset.model}`
                           : `${order.asset.brand} ${order.asset.model} ${order.asset.year ?? ''}`}
                       </p>
-                      <p className="text-xs text-slate-600 truncate">{order.customer.fullName}</p>
+                      <p className="text-xs text-slate-600 truncate">
+                        {order.customer.fullName} · Técnico: {order.assignedTechnician}
+                      </p>
                     </div>
 
                     <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
-                      <div className="text-left sm:text-right">
-                        <p className="text-sm font-mono font-bold text-slate-950 tabular-nums">
-                          {formatUsd(total)}
-                        </p>
-                        <p className="text-xs font-mono text-slate-500 tabular-nums">
-                          Cobrado {formatUsd(paid)}
-                        </p>
-                      </div>
+                      {!isTechnician && (
+                        <div className="text-left sm:text-right">
+                          <p className="text-sm font-mono font-bold text-slate-950 tabular-nums">
+                            {formatUsd(total)}
+                          </p>
+                          <p className="text-xs font-mono text-slate-500 tabular-nums">
+                            Cobrado {formatUsd(paid)}
+                          </p>
+                        </div>
+                      )}
                       <ChevronRight className="w-5 h-5 text-slate-400" />
                     </div>
                   </button>
@@ -1058,7 +1266,7 @@ export function AutoRedApp() {
           </div>
         )}
 
-        {route.type === 'SECTION' && route.section === 'INVENTORY' && (
+        {route.type === 'SECTION' && currentSection === 'INVENTORY' && (
           <InventoryView
             items={inventoryItems}
             movements={movements}
@@ -1067,7 +1275,7 @@ export function AutoRedApp() {
           />
         )}
 
-        {route.type === 'SECTION' && route.section === 'FLEETS' && (
+        {route.type === 'SECTION' && currentSection === 'FLEETS' && !isTechnician && (
           <FleetsView
             fleets={fleets}
             orders={orders}
@@ -1084,7 +1292,7 @@ export function AutoRedApp() {
           />
         )}
 
-        {route.type === 'SECTION' && route.section === 'BILLING' && (
+        {route.type === 'SECTION' && currentSection === 'BILLING' && !isTechnician && (
           <AccountingBillingView
             profile={profile}
             orders={orders}
@@ -1093,23 +1301,16 @@ export function AutoRedApp() {
           />
         )}
 
-        {route.type === 'SECTION' && route.section === 'NETWORK' && (
+        {route.type === 'SECTION' && currentSection === 'NETWORK' && (
           <div className="space-y-6">
             <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto self-start">
-              {(
-                [
-                  { id: 'SUBORDERS', label: `Subórdenes (${allSubOrders.length})` },
-                  { id: 'RFQ', label: `Almacenes RFQ (${partsRfqs.length})` },
-                  { id: 'DIRECTORY', label: 'Directorio Verificado' },
-                  { id: 'LIBRARY', label: 'Biblioteca Privada' },
-                ] as Array<{ id: NetworkTab; label: string }>
-              ).map((t) => (
+              {visibleNetworkTabs.map((t) => (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setNetworkTab(t.id)}
                   className={`min-h-[42px] px-4 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 ${
-                    networkTab === t.id
+                    effectiveNetworkTab === t.id
                       ? 'bg-white text-slate-950 shadow-xs'
                       : 'text-slate-600 hover:text-slate-950'
                   }`}
@@ -1119,7 +1320,7 @@ export function AutoRedApp() {
               ))}
             </div>
 
-            {networkTab === 'SUBORDERS' && (
+            {effectiveNetworkTab === 'SUBORDERS' && !isTechnician && (
               <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
                 {allSubOrders.map(({ order, sub }) => (
                   <div
@@ -1171,7 +1372,7 @@ export function AutoRedApp() {
               </div>
             )}
 
-            {networkTab === 'RFQ' && (
+            {effectiveNetworkTab === 'RFQ' && !isTechnician && (
               <PartsRfqView
                 orders={orders}
                 requests={partsRfqs}
@@ -1183,7 +1384,7 @@ export function AutoRedApp() {
               />
             )}
 
-            {networkTab === 'DIRECTORY' && (
+            {effectiveNetworkTab === 'DIRECTORY' && (
               <VerifiedDirectoryView
                 workshops={VERIFIED_DIRECTORY_WORKSHOPS}
                 orders={orders}
@@ -1191,7 +1392,7 @@ export function AutoRedApp() {
               />
             )}
 
-            {networkTab === 'LIBRARY' && (
+            {effectiveNetworkTab === 'LIBRARY' && (
               <PrivateLibraryView
                 workshopName={profile.tradeName}
                 docs={libraryDocs}
@@ -1203,18 +1404,14 @@ export function AutoRedApp() {
       </main>
 
       {!isExternalShareView && (
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 h-16 grid grid-cols-5 items-center">
-          {(
-            [
-              { id: 'ORDERS', label: 'Órdenes', icon: ClipboardList },
-              { id: 'INVENTORY', label: 'Stock', icon: Package },
-              { id: 'FLEETS', label: 'Flotas', icon: Building2 },
-              { id: 'BILLING', label: 'SRI', icon: Receipt },
-              { id: 'NETWORK', label: 'Red', icon: Network },
-            ] as const
-          ).map((item) => {
+        <nav
+          className={`md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 h-16 grid ${
+            visibleNavItems.length === 3 ? 'grid-cols-3' : 'grid-cols-5'
+          } items-center`}
+        >
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
-            const active = route.type === 'SECTION' && route.section === item.id;
+            const active = route.type === 'SECTION' && currentSection === item.id;
             return (
               <button
                 key={item.id}
@@ -1225,14 +1422,14 @@ export function AutoRedApp() {
                 }`}
               >
                 <Icon className="w-5 h-5" />
-                <span className="text-[10px]">{item.label}</span>
+                <span className="text-[10px]">{item.mobileLabel}</span>
               </button>
             );
           })}
         </nav>
       )}
 
-      {showReception && (
+      {showReception && !isTechnician && (
         <QuickReceptionModal
           profile={profile}
           offlineMode={offlineMode}
@@ -1242,7 +1439,7 @@ export function AutoRedApp() {
         />
       )}
 
-      {showOnboarding && (
+      {showOnboarding && isOwner && (
         <OnboardingModal
           currentProfile={profile}
           fiscalSettings={fiscalSettings}
@@ -1252,6 +1449,15 @@ export function AutoRedApp() {
             setFiscalSettings(nextFiscal);
             setSelectedStage('ALL');
           }}
+        />
+      )}
+
+      {isOwner && (
+        <TeamRolesModal
+          isOpen={showTeamModal}
+          currentUserId={sessionUser.id}
+          workshopName={profile.tradeName}
+          onClose={() => setShowTeamModal(false)}
         />
       )}
     </div>

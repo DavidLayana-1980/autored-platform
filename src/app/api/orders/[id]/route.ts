@@ -25,12 +25,10 @@ const UUID_REGEX =
 
 const VALID_STATUSES = new Set<WorkOrderStatus>([
   'RECEIVED',
-  'DIAGNOSING',
-  'WAITING_APPROVAL',
+  'INSPECTING',
+  'AWAITING_APPROVAL',
   'IN_PROGRESS',
-  'WAITING_PARTS',
-  'QUALITY_CHECK',
-  'READY',
+  'READY_FOR_PICKUP',
   'DELIVERED',
 ]);
 
@@ -38,10 +36,10 @@ const VALID_APPROVALS = new Set<ApprovalState>(['PENDING', 'APPROVED', 'REJECTED
 
 const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
   'CASH',
-  'TRANSFER',
-  'CARD',
+  'BANK_TRANSFER',
   'DEUNA',
-  'CREDIT_FLEET',
+  'CARD',
+  'CREDIT_ACCOUNT',
 ]);
 
 export async function PATCH(

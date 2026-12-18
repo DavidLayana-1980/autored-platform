@@ -13,8 +13,8 @@ const UUID_REGEX =
 
 const VALID_ASSET_TYPES = new Set<AssetType>([
   'VEHICLE_LIGHT',
+  'VEHICLE_HEAVY',
   'MOTORCYCLE',
-  'HEAVY_TRUCK',
   'MACHINERY',
   'STANDALONE_PART',
 ]);

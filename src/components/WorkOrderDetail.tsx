@@ -21,6 +21,7 @@ import {
   Trash2,
   Wrench,
 } from 'lucide-react';
+import type { WorkshopRole } from '@/components/auth/TeamRolesModal';
 import { InsuranceClaimPanel } from '@/components/InsuranceClaimPanel';
 import { VoiceDiagnosisPanel } from '@/components/VoiceDiagnosisPanel';
 import {
@@ -61,6 +62,7 @@ interface WorkOrderDetailProps {
   profile: WorkshopProfile;
   inventoryItems: InventoryItemWithWarehouse[];
   insuranceClaim?: InsuranceClaim;
+  userRole?: WorkshopRole;
   onBack: () => void;
   onUpdateOrder: (updated: WorkOrder) => void;
   onAddInventoryPartToOrder: (orderId: string, item: InventoryItemWithWarehouse) => void;
@@ -92,6 +94,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   profile,
   inventoryItems,
   insuranceClaim,
+  userRole = 'WORKSHOP_OWNER',
   onBack,
   onUpdateOrder,
   onAddInventoryPartToOrder,
@@ -121,14 +124,15 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   const [subBrief, setSubBrief] = useState('');
   const [hideCustomer, setHideCustomer] = useState(true);
 
+  const isOwner = userRole === 'WORKSHOP_OWNER';
+  const isTechnician = userRole === 'WORKSHOP_TECHNICIAN';
+
   const approvedTotal = order.commercialLines
     .filter((l) => l.approvalState === 'APPROVED')
     .reduce((acc, l) => acc + l.quantity * l.unitPrice, 0);
-
   const quotedTotal = order.commercialLines
     .filter((l) => l.approvalState !== 'REJECTED')
     .reduce((acc, l) => acc + l.quantity * l.unitPrice, 0);
-
   const totalPaid = order.payments.reduce((acc, p) => acc + p.amount, 0);
   const balanceDue = Math.max(0, approvedTotal - totalPaid);
   const totalSubOrderCosts = order.subOrders.reduce((acc, s) => acc + (s.partnerCost ?? 0), 0);
@@ -182,9 +186,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   };
 
   const handleAddQuickCatalog = (code: string) => {
+    if (isTechnician) return;
     const found = profile.quickCatalog.find((c) => c.code === code);
     if (!found) return;
-
     const newItem: CommercialLineItem = {
       id: createTempId('cl'),
       catalogCode: found.code,
@@ -197,23 +201,23 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
       unitPrice: found.defaultPrice,
       approvalState: 'PENDING',
     };
-
     onUpdateOrder({
       ...order,
       commercialLines: [...order.commercialLines, newItem],
-      internalLedger: {
-        ...order.internalLedger,
-        partsActualCost: order.internalLedger.partsActualCost + found.defaultCost,
-      },
+      internalLedger: isOwner
+        ? {
+            ...order.internalLedger,
+            partsActualCost: order.internalLedger.partsActualCost + found.defaultCost,
+          }
+        : order.internalLedger,
       updatedAt: new Date().toISOString(),
     });
   };
 
   const handleAddCustomLine = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newLineDesc.trim()) return;
+    if (isTechnician || !newLineDesc.trim()) return;
     const isCustomerPart = newLineType === 'PART' && newPartOrigin === 'CUSTOMER_SUPPLIED';
-
     const item: CommercialLineItem = {
       id: createTempId('cl'),
       lineType: newLineType,
@@ -224,7 +228,6 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
       unitPrice: isCustomerPart ? 0 : Math.max(0, Number(newLinePrice) || 0),
       approvalState: 'PENDING',
     };
-
     onUpdateOrder({
       ...order,
       commercialLines: [...order.commercialLines, item],
@@ -235,6 +238,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   };
 
   const handleDeleteLine = (lineId: string) => {
+    if (isTechnician) return;
     onUpdateOrder({
       ...order,
       commercialLines: order.commercialLines.filter((l) => l.id !== lineId),
@@ -244,9 +248,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
 
   const handleRegisterPayment = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isTechnician) return;
     const numeric = Number(payAmount);
     if (!numeric || numeric <= 0) return;
-
     onUpdateOrder({
       ...order,
       payments: [
@@ -267,8 +271,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
 
   const handleCreateSubOrder = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!partnerName.trim() || !subComponent.trim()) return;
-
+    if (isTechnician || !partnerName.trim() || !subComponent.trim()) return;
     const newSub: SubWorkOrder = {
       id: createTempId('sub'),
       guestToken: createGuestToken(),
@@ -283,7 +286,6 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
       status: 'SENT',
       createdAt: new Date().toISOString(),
     };
-
     onUpdateOrder({
       ...order,
       subOrders: [...order.subOrders, newSub],
@@ -297,19 +299,24 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
 
   const tabs: Array<{ id: DetailTab; label: string; visible: boolean }> = [
     { id: 'TECHNICAL', label: 'Capa Técnica', visible: true },
-    { id: 'COMMERCIAL', label: 'Presupuesto y Caja', visible: true },
+    { id: 'COMMERCIAL', label: 'Presupuesto y Caja', visible: !isTechnician },
     {
       id: 'SUBORDERS',
       label: `Subórdenes (${order.subOrders.length})`,
-      visible: profile.capabilities.subOrders || order.subOrders.length > 0,
+      visible: !isTechnician && (profile.capabilities.subOrders || order.subOrders.length > 0),
     },
     {
       id: 'INSURANCE',
       label: insuranceClaim ? 'Siniestro (Activo)' : 'Siniestro / Seguro',
-      visible: true,
+      visible: !isTechnician,
     },
-    { id: 'INTERNAL', label: 'Interno Taller', visible: true },
+    { id: 'INTERNAL', label: 'Interno Taller', visible: isOwner },
   ];
+
+  const visibleTabs = tabs.filter((t) => t.visible);
+  const effectiveTab: DetailTab = visibleTabs.some((t) => t.id === activeTab)
+    ? activeTab
+    : 'TECHNICAL';
 
   return (
     <div className="space-y-6">
@@ -351,14 +358,16 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onOpenClientPreview(order.id)}
-            className="min-h-[44px] px-4 py-2 rounded-lg bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 flex items-center gap-2 whitespace-nowrap"
-          >
-            <MessageSquare className="w-4 h-4" />
-            Enlace Cliente (WhatsApp)
-          </button>
+          {!isTechnician && (
+            <button
+              type="button"
+              onClick={() => onOpenClientPreview(order.id)}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 flex items-center gap-2 whitespace-nowrap"
+            >
+              <MessageSquare className="w-4 h-4" />
+              Enlace Cliente (WhatsApp)
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenPassportPreview(order.id)}
@@ -422,26 +431,24 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
 
       {/* Pestañas de Capas */}
       <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
-        {tabs
-          .filter((t) => t.visible)
-          .map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`min-h-[42px] px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 flex-1 sm:flex-none ${
-                activeTab === tab.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {visibleTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`min-h-[42px] px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 flex-1 sm:flex-none ${
+              effectiveTab === tab.id
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {/* TAB 1: CAPA TÉCNICA + VOZ */}
-      {activeTab === 'TECHNICAL' && (
+      {effectiveTab === 'TECHNICAL' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 space-y-5">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -451,6 +458,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   Visible en el Pasaporte Vehicular · Cero precios ni costos internos.
                 </p>
               </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Motivo reportado al ingreso
@@ -459,6 +467,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   {order.technical.customerComplaint}
                 </p>
               </div>
+
               <VoiceDiagnosisPanel
                 currentDiagnosis={order.technical.technicalDiagnosis}
                 currentDtcCodes={order.technical.dtcCodes}
@@ -474,6 +483,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   })
                 }
               />
+
               {order.technical.dtcCodes.length > 0 && (
                 <p className="text-xs text-slate-600">
                   Códigos OBD2 registrados:{' '}
@@ -554,6 +564,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   {compressing ? 'Comprimiendo...' : 'Agregar foto'}
                 </button>
               </div>
+
               {order.technical.photos.length === 0 ? (
                 <div className="border border-dashed border-slate-300 rounded-lg p-6 text-center text-sm text-slate-500">
                   Sin fotos todavía. Sube una imagen desde cámara o galería.
@@ -584,8 +595,8 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         </div>
       )}
 
-      {/* TAB 2: PRESUPUESTO, STOCK KARDEX Y CAJA */}
-      {activeTab === 'COMMERCIAL' && (
+      {/* TAB 2: PRESUPUESTO, STOCK KARDEX Y CAJA (OCULTO PARA TÉCNICO) */}
+      {effectiveTab === 'COMMERCIAL' && !isTechnician && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-8 space-y-5">
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -888,8 +899,8 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         </div>
       )}
 
-      {/* TAB 3: SUBÓRDENES */}
-      {activeTab === 'SUBORDERS' && (
+      {/* TAB 3: SUBÓRDENES (OCULTO PARA TÉCNICO) */}
+      {effectiveTab === 'SUBORDERS' && !isTechnician && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 space-y-4">
             {order.subOrders.length === 0 ? (
@@ -1033,8 +1044,8 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         </div>
       )}
 
-      {/* TAB 4: ASEGURADORA */}
-      {activeTab === 'INSURANCE' && (
+      {/* TAB 4: ASEGURADORA (OCULTO PARA TÉCNICO) */}
+      {effectiveTab === 'INSURANCE' && !isTechnician && (
         <InsuranceClaimPanel
           workOrderId={order.id}
           claim={insuranceClaim}
@@ -1042,8 +1053,8 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         />
       )}
 
-      {/* TAB 5: CAPA 3 INTERNO */}
-      {activeTab === 'INTERNAL' && (
+      {/* TAB 5: CAPA 3 INTERNO (EXCLUSIVO DUEÑO DEL TALLER) */}
+      {effectiveTab === 'INTERNAL' && isOwner && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex items-center gap-2">
