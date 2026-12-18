@@ -12,7 +12,7 @@ import {
   technicalRecords,
   workOrders,
 } from '@/db/schema';
-import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+import { requireWorkshopSession, verifySameOrigin } from '@/lib/auth';
 import type {
   AssetType,
   CompressedPhoto,
@@ -26,15 +26,13 @@ import type {
 } from '@/types/autored';
 import { formatPlateDisplay, normalizePlate } from '@/utils/whatsapp';
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export async function GET() {
+  const { session, errorResponse } = await requireWorkshopSession();
+  if (errorResponse) return errorResponse;
 
-export async function GET(request: NextRequest) {
   try {
-    const pilot = await ensurePilotSeedData();
-    const requestedOrgId = request.nextUrl.searchParams.get('organizationId');
-    const organizationId =
-      requestedOrgId && UUID_REGEX.test(requestedOrgId) ? requestedOrgId : pilot.organizationId;
+    const organizationId = session.organizationId;
+    const isOwner = session.role === 'WORKSHOP_OWNER';
 
     const orderRows = await db
       .select({
@@ -62,10 +60,13 @@ export async function GET(request: NextRequest) {
         .where(inArray(commercialLineItems.workOrderId, orderIds)),
       db.select().from(payments).where(inArray(payments.workOrderId, orderIds)),
       db.select().from(subWorkOrders).where(inArray(subWorkOrders.workOrderId, orderIds)),
-      db
-        .select()
-        .from(internalOrderLedger)
-        .where(inArray(internalOrderLedger.workOrderId, orderIds)),
+      // Capa 3 privada: solo se consulta si el usuario autenticado es Dueño del taller
+      isOwner
+        ? db
+            .select()
+            .from(internalOrderLedger)
+            .where(inArray(internalOrderLedger.workOrderId, orderIds))
+        : Promise.resolve([]),
     ]);
 
     const techIds = techRows.map((t) => t.id);
@@ -79,7 +80,7 @@ export async function GET(request: NextRequest) {
 
     const hydrated: WorkOrder[] = orderRows.map(({ order, asset, customer }) => {
       const tech = techRows.find((t) => t.workOrderId === order.id);
-      const ledger = ledgerRows.find((l) => l.workOrderId === order.id);
+      const ledger = isOwner ? ledgerRows.find((l) => l.workOrderId === order.id) : undefined;
       const orderLines = lineRows.filter((l) => l.workOrderId === order.id);
       const orderPayments = payRows.filter((p) => p.workOrderId === order.id);
       const orderSubs = subRows.filter((s) => s.workOrderId === order.id);
@@ -190,15 +191,20 @@ export async function GET(request: NextRequest) {
             partnerPhotos: Array.isArray(s.partnerPhotos)
               ? (s.partnerPhotos as CompressedPhoto[])
               : [],
-            partnerCost: s.partnerCost !== null ? Number(s.partnerCost) : null,
+            partnerCost:
+              session.role === 'WORKSHOP_TECHNICIAN'
+                ? null
+                : s.partnerCost !== null
+                  ? Number(s.partnerCost)
+                  : null,
             status: normalizedSubStatus,
             createdAt: s.createdAt.toISOString(),
           };
         }),
         internalLedger: {
-          partsActualCost: ledger ? Number(ledger.partsActualCost) : 0,
-          privateNotes: ledger?.privateNotes ?? '',
-          supplierNotes: ledger?.supplierNotes ?? '',
+          partsActualCost: isOwner && ledger ? Number(ledger.partsActualCost) : 0,
+          privateNotes: isOwner ? (ledger?.privateNotes ?? '') : '',
+          supplierNotes: isOwner ? (ledger?.supplierNotes ?? '') : '',
         },
       };
     });
@@ -211,10 +217,19 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireWorkshopSession([
+    'WORKSHOP_OWNER',
+    'WORKSHOP_ADVISOR',
+  ]);
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const organizationId = session.organizationId;
     const body = (await request.json()) as {
-      organizationId?: string;
       workflowMode?: WorkflowMode;
       stageName?: string;
       assignedTechnician?: string;
@@ -258,11 +273,6 @@ export async function POST(request: NextRequest) {
       }>;
     };
 
-    const organizationId =
-      body.organizationId && UUID_REGEX.test(body.organizationId)
-        ? body.organizationId
-        : pilot.organizationId;
-
     if (!body.customer?.fullName?.trim() || !body.asset?.brand?.trim()) {
       return NextResponse.json(
         { error: 'Nombre del cliente y marca/pieza del activo son obligatorios.' },
@@ -274,7 +284,6 @@ export async function POST(request: NextRequest) {
     const plateDisp = plateNorm ? formatPlateDisplay(plateNorm) : null;
 
     const result = await db.transaction(async (tx) => {
-      // 1. Buscar o crear cliente dentro del taller
       const cleanPhone = body.customer.whatsappPhone.replace(/\D/g, '') || '0990000000';
       let [customer] = await tx
         .select()
@@ -299,7 +308,6 @@ export async function POST(request: NextRequest) {
           .returning();
       }
 
-      // 2. Buscar o crear activo neutro por placa (conecta automáticamente con AutoRed Garage)
       let asset;
       if (plateNorm && body.asset.assetType !== 'STANDALONE_PART') {
         [asset] = await tx
@@ -328,7 +336,6 @@ export async function POST(request: NextRequest) {
           .returning();
       }
 
-      // 3. Crear orden de trabajo
       const orderNumber = `OT-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
       const [order] = await tx
         .insert(workOrders)
@@ -347,7 +354,6 @@ export async function POST(request: NextRequest) {
         })
         .returning();
 
-      // 4. Capa 1: Registro técnico
       const [tech] = await tx
         .insert(technicalRecords)
         .values({
@@ -375,7 +381,6 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // 5. Capa 2A: Líneas iniciales
       if (body.initialLines && body.initialLines.length > 0) {
         await tx.insert(commercialLineItems).values(
           body.initialLines.map((line) => ({
@@ -393,7 +398,6 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // 6. Capa 3: Ledger interno privado
       await tx.insert(internalOrderLedger).values({
         workOrderId: order.id,
         organizationId,

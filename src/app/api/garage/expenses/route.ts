@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { ownerPrivateExpenses, ownerVehicles } from '@/db/garage-schema';
+import { requireGarageSession, verifySameOrigin } from '@/lib/auth';
 import type { GarageExpenseCategory } from '@/types/garage';
 
 const UUID_REGEX =
@@ -18,13 +19,12 @@ const VALID_CATEGORIES = new Set<GarageExpenseCategory>([
 ]);
 
 export async function GET(request: NextRequest) {
-  try {
-    const ownerId = request.nextUrl.searchParams.get('ownerId');
-    const assetId = request.nextUrl.searchParams.get('assetId');
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
 
-    if (!ownerId || !UUID_REGEX.test(ownerId)) {
-      return NextResponse.json({ error: 'ownerId (UUID) es obligatorio.' }, { status: 400 });
-    }
+  try {
+    const ownerId = session.ownerAccountId;
+    const assetId = request.nextUrl.searchParams.get('assetId');
 
     const conditions = [eq(ownerPrivateExpenses.ownerAccountId, ownerId)];
     if (assetId && UUID_REGEX.test(assetId)) {
@@ -50,9 +50,16 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
   try {
+    const ownerId = session.ownerAccountId;
     const body = (await request.json()) as {
-      ownerId?: string;
       assetId?: string;
       category?: GarageExpenseCategory;
       amount?: number;
@@ -63,8 +70,6 @@ export async function POST(request: NextRequest) {
     };
 
     if (
-      !body.ownerId ||
-      !UUID_REGEX.test(body.ownerId) ||
       !body.assetId ||
       !UUID_REGEX.test(body.assetId) ||
       !body.category ||
@@ -76,13 +81,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Datos del gasto inválidos.' }, { status: 400 });
     }
 
-    // Verifica que el vehículo pertenezca activamente al dueño (aislamiento estricto)
     const [owned] = await db
       .select({ id: ownerVehicles.id })
       .from(ownerVehicles)
       .where(
         and(
-          eq(ownerVehicles.ownerAccountId, body.ownerId),
+          eq(ownerVehicles.ownerAccountId, ownerId),
           eq(ownerVehicles.assetId, body.assetId),
           eq(ownerVehicles.isActive, true)
         )
@@ -91,7 +95,7 @@ export async function POST(request: NextRequest) {
 
     if (!owned) {
       return NextResponse.json(
-        { error: 'El vehículo no está vinculado a esta cuenta Garage.' },
+        { error: 'El vehículo no está vinculado a tu cuenta Garage.' },
         { status: 403 }
       );
     }
@@ -104,7 +108,7 @@ export async function POST(request: NextRequest) {
     const [created] = await db
       .insert(ownerPrivateExpenses)
       .values({
-        ownerAccountId: body.ownerId,
+        ownerAccountId: ownerId,
         assetId: body.assetId,
         category: body.category,
         amount: body.amount.toFixed(2),
@@ -134,12 +138,19 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  try {
-    const id = request.nextUrl.searchParams.get('id');
-    const ownerId = request.nextUrl.searchParams.get('ownerId');
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
 
-    if (!id || !UUID_REGEX.test(id) || !ownerId || !UUID_REGEX.test(ownerId)) {
-      return NextResponse.json({ error: 'Parámetros id y ownerId obligatorios.' }, { status: 400 });
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
+  try {
+    const ownerId = session.ownerAccountId;
+    const id = request.nextUrl.searchParams.get('id');
+
+    if (!id || !UUID_REGEX.test(id)) {
+      return NextResponse.json({ error: 'ID de gasto obligatorio.' }, { status: 400 });
     }
 
     const deleted = await db

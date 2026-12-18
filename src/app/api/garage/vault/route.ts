@@ -2,19 +2,25 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { ownerAlerts, ownerDocumentVault, ownerVehicles } from '@/db/garage-schema';
-import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+import { requireGarageSession, verifySameOrigin } from '@/lib/auth';
 import type { GarageAlertType, GarageDocumentType } from '@/types/garage';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export async function POST(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const ownerId = session.ownerAccountId;
     const body = (await request.json()) as
       | {
           kind: 'DOCUMENT';
-          ownerId?: string;
           assetId: string;
           docType: GarageDocumentType;
           title: string;
@@ -23,16 +29,12 @@ export async function POST(request: NextRequest) {
         }
       | {
           kind: 'ALERT';
-          ownerId?: string;
           assetId: string;
           alertType: GarageAlertType;
           title: string;
           dueDate?: string;
           dueKm?: number;
         };
-
-    const ownerId =
-      body.ownerId && UUID_REGEX.test(body.ownerId) ? body.ownerId : pilot.ownerId;
 
     if (!body.assetId || !UUID_REGEX.test(body.assetId) || !body.title?.trim()) {
       return NextResponse.json({ error: 'Datos inválidos.' }, { status: 400 });
@@ -86,16 +88,19 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const ownerId = session.ownerAccountId;
     const body = (await request.json()) as {
-      ownerId?: string;
       alertId: string;
       isResolved: boolean;
     };
-
-    const ownerId =
-      body.ownerId && UUID_REGEX.test(body.ownerId) ? body.ownerId : pilot.ownerId;
 
     if (!body.alertId || !UUID_REGEX.test(body.alertId)) {
       return NextResponse.json({ error: 'ID de alerta inválido.' }, { status: 400 });
@@ -119,12 +124,16 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const ownerId = session.ownerAccountId;
     const id = request.nextUrl.searchParams.get('id');
-    const requestedOwnerId = request.nextUrl.searchParams.get('ownerId');
-    const ownerId =
-      requestedOwnerId && UUID_REGEX.test(requestedOwnerId) ? requestedOwnerId : pilot.ownerId;
 
     if (!id || !UUID_REGEX.test(id)) {
       return NextResponse.json({ error: 'ID inválido.' }, { status: 400 });

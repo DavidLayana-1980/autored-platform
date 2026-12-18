@@ -2,17 +2,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { inventoryItems, inventoryMovements } from '@/db/schema';
-import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+import { requireWorkshopSession, verifySameOrigin } from '@/lib/auth';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export async function GET(request: NextRequest) {
+export async function GET() {
+  const { session, errorResponse } = await requireWorkshopSession();
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
-    const requestedOrgId = request.nextUrl.searchParams.get('organizationId');
-    const organizationId =
-      requestedOrgId && UUID_REGEX.test(requestedOrgId) ? requestedOrgId : pilot.organizationId;
+    const organizationId = session.organizationId;
+    const hideCosts = session.role === 'WORKSHOP_TECHNICIAN';
 
     const [items, movements] = await Promise.all([
       db
@@ -52,7 +53,7 @@ export async function GET(request: NextRequest) {
         unit: i.unit,
         stockOnHand: Number(i.stockOnHand),
         minStockAlert: Number(i.minStockAlert),
-        averageCost: Number(i.averageCost),
+        averageCost: hideCosts ? 0 : Number(i.averageCost),
         salePrice: Number(i.salePrice),
         defaultWarrantyMonths: i.defaultWarrantyMonths,
         warehouse: 'Bodega Principal',
@@ -65,7 +66,7 @@ export async function GET(request: NextRequest) {
         movementType: m.movementType,
         quantityDelta: Number(m.quantityDelta),
         balanceAfter: Number(m.balanceAfter),
-        unitCost: Number(m.unitCost),
+        unitCost: hideCosts ? 0 : Number(m.unitCost),
         notes: m.notes ?? '',
         createdAt: m.createdAt.toISOString(),
       })),
@@ -77,12 +78,21 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireWorkshopSession([
+    'WORKSHOP_OWNER',
+    'WORKSHOP_ADVISOR',
+  ]);
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const organizationId = session.organizationId;
     const body = (await request.json()) as
       | {
           action: 'CREATE_ITEM';
-          organizationId?: string;
           sku: string;
           name: string;
           category: string;
@@ -97,17 +107,11 @@ export async function POST(request: NextRequest) {
         }
       | {
           action: 'PURCHASE_IN';
-          organizationId?: string;
           inventoryItemId: string;
           quantity: number;
           unitCost: number;
           notes?: string;
         };
-
-    const organizationId =
-      body.organizationId && UUID_REGEX.test(body.organizationId)
-        ? body.organizationId
-        : pilot.organizationId;
 
     if (body.action === 'CREATE_ITEM') {
       if (!body.sku?.trim() || !body.name?.trim()) {
@@ -171,7 +175,9 @@ export async function POST(request: NextRequest) {
         const nextStock = Number((currentStock + body.quantity).toFixed(2));
         const nextAvg =
           nextStock > 0
-            ? Number(((currentStock * currentAvg + body.quantity * body.unitCost) / nextStock).toFixed(2))
+            ? Number(
+                ((currentStock * currentAvg + body.quantity * body.unitCost) / nextStock).toFixed(2)
+              )
             : body.unitCost;
 
         await tx

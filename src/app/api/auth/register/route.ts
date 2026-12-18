@@ -1,0 +1,198 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { eq, inArray } from 'drizzle-orm';
+import { db } from '@/db';
+import { authUsers, ownerAccounts } from '@/db/garage-schema';
+import { organizations } from '@/db/schema';
+import {
+  createSession,
+  hashPassword,
+  normalizeEmail,
+  setSessionCookie,
+  verifySameOrigin,
+} from '@/lib/auth';
+import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+
+export async function POST(request: NextRequest) {
+  try {
+    if (!verifySameOrigin(request)) {
+      return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+    }
+
+    const body = (await request.json()) as {
+      accountType?: 'WORKSHOP' | 'GARAGE';
+      fullName?: string;
+      email?: string;
+      password?: string;
+      whatsappPhone?: string;
+      city?: string;
+      workshopName?: string;
+      ruc?: string;
+      claimPilotWorkspace?: boolean;
+    };
+
+    const accountType = body.accountType === 'GARAGE' ? 'GARAGE' : 'WORKSHOP';
+    const email = normalizeEmail(body.email ?? '');
+    const password = body.password ?? '';
+    const fullName = body.fullName?.trim() ?? '';
+
+    if (!fullName || !email || !email.includes('@') || password.length < 8) {
+      return NextResponse.json(
+        { error: 'Nombre, correo válido y contraseña de al menos 8 caracteres son obligatorios.' },
+        { status: 400 }
+      );
+    }
+
+    const [existing] = await db
+      .select({ id: authUsers.id })
+      .from(authUsers)
+      .where(eq(authUsers.email, email))
+      .limit(1);
+
+    if (existing) {
+      return NextResponse.json(
+        { error: 'Ya existe una cuenta registrada con ese correo.' },
+        { status: 409 }
+      );
+    }
+
+    const passwordHash = hashPassword(password);
+    const cleanPhone = (body.whatsappPhone ?? '').replace(/\D/g, '') || '0990000000';
+    const city = body.city?.trim() || 'Quito';
+
+    if (accountType === 'WORKSHOP') {
+      const existingWorkshopUsers = await db
+        .select({ id: authUsers.id })
+        .from(authUsers)
+        .where(
+          inArray(authUsers.role, [
+            'WORKSHOP_OWNER',
+            'WORKSHOP_ADVISOR',
+            'WORKSHOP_TECHNICIAN',
+          ])
+        )
+        .limit(1);
+
+      let organizationId: string;
+
+      // En el primer registro de taller, permite reclamar el taller piloto con datos precargados
+      if (existingWorkshopUsers.length === 0 && body.claimPilotWorkspace !== false) {
+        const pilot = await ensurePilotSeedData();
+        organizationId = pilot.organizationId;
+      } else {
+        const tradeName = body.workshopName?.trim() || `Taller de ${fullName}`;
+        const cleanRuc = (body.ruc ?? '').replace(/\D/g, '').slice(0, 13) || null;
+        const [newOrg] = await db
+          .insert(organizations)
+          .values({
+            tradeName,
+            legalName: tradeName,
+            ruc: cleanRuc,
+            taxRegime: 'RIMPE_EMPRENDEDOR',
+            city,
+            whatsappPhone: cleanPhone,
+            defaultWorkflow: 'DIAGNOSTIC',
+            defaultUsageUnit: 'KM',
+            specialties: ['Mecánica General', 'Diagnóstico OBD2', 'Enderezada y Pintura'],
+            isPublicListed: true,
+            isVerified: false,
+            acceptsSubOrders: true,
+            
+          })
+          .returning({ id: organizations.id });
+
+        organizationId = newOrg.id;
+      }
+
+      const [user] = await db
+        .insert(authUsers)
+        .values({
+          email,
+          passwordHash,
+          fullName,
+          role: 'WORKSHOP_OWNER',
+          organizationId,
+          ownerAccountId: null,
+          isActive: true,
+        })
+        .returning({
+          id: authUsers.id,
+          email: authUsers.email,
+          fullName: authUsers.fullName,
+          role: authUsers.role,
+          organizationId: authUsers.organizationId,
+          ownerAccountId: authUsers.ownerAccountId,
+        });
+
+      const { rawToken, expiresAt } = await createSession(user.id);
+      const res = NextResponse.json({ user }, { status: 201 });
+      setSessionCookie(res, rawToken, expiresAt);
+      return res;
+    }
+
+    // Registro propietario AutoRed Garage (B2C)
+    const existingGarageUsers = await db
+      .select({ id: authUsers.id })
+      .from(authUsers)
+      .where(eq(authUsers.role, 'GARAGE_OWNER'))
+      .limit(1);
+
+    let ownerAccountId: string;
+
+    if (existingGarageUsers.length === 0 && body.claimPilotWorkspace !== false) {
+      const pilot = await ensurePilotSeedData();
+      ownerAccountId = pilot.ownerId;
+      await db
+        .update(ownerAccounts)
+        .set({
+          fullName,
+          email,
+          whatsappPhone: cleanPhone,
+          city,
+        })
+        .where(eq(ownerAccounts.id, ownerAccountId));
+    } else {
+      const [newOwner] = await db
+        .insert(ownerAccounts)
+        .values({
+          fullName,
+          email,
+          whatsappPhone: cleanPhone,
+          city,
+        })
+        .returning({ id: ownerAccounts.id });
+
+      ownerAccountId = newOwner.id;
+    }
+
+    const [user] = await db
+      .insert(authUsers)
+      .values({
+        email,
+        passwordHash,
+        fullName,
+        role: 'GARAGE_OWNER',
+        organizationId: null,
+        ownerAccountId,
+        isActive: true,
+      })
+      .returning({
+        id: authUsers.id,
+        email: authUsers.email,
+        fullName: authUsers.fullName,
+        role: authUsers.role,
+        organizationId: authUsers.organizationId,
+        ownerAccountId: authUsers.ownerAccountId,
+      });
+
+    const { rawToken, expiresAt } = await createSession(user.id);
+    const res = NextResponse.json({ user }, { status: 201 });
+    setSessionCookie(res, rawToken, expiresAt);
+    return res;
+  } catch (error) {
+    console.error('[POST /api/auth/register]', error);
+    return NextResponse.json(
+      { error: 'No se pudo completar el registro.' },
+      { status: 500 }
+    );
+  }
+}

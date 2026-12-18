@@ -2,17 +2,20 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db';
 import { partsQuoteOffers, partsQuoteRequests, workOrders } from '@/db/schema';
-import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+import { requireWorkshopSession, verifySameOrigin } from '@/lib/auth';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export async function GET(request: NextRequest) {
+export async function GET() {
+  const { session, errorResponse } = await requireWorkshopSession([
+    'WORKSHOP_OWNER',
+    'WORKSHOP_ADVISOR',
+  ]);
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
-    const requestedOrgId = request.nextUrl.searchParams.get('organizationId');
-    const organizationId =
-      requestedOrgId && UUID_REGEX.test(requestedOrgId) ? requestedOrgId : pilot.organizationId;
+    const organizationId = session.organizationId;
 
     const reqRows = await db
       .select({
@@ -75,21 +78,25 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireWorkshopSession([
+    'WORKSHOP_OWNER',
+    'WORKSHOP_ADVISOR',
+  ]);
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const organizationId = session.organizationId;
     const body = (await request.json()) as {
-      organizationId?: string;
       workOrderId: string;
       partDescription: string;
       oemCode?: string;
       quantity?: number;
       vehicleReference: string;
     };
-
-    const organizationId =
-      body.organizationId && UUID_REGEX.test(body.organizationId)
-        ? body.organizationId
-        : pilot.organizationId;
 
     if (
       !body.workOrderId ||
@@ -101,6 +108,19 @@ export async function POST(request: NextRequest) {
         { error: 'Orden de trabajo, repuesto y vehículo son obligatorios.' },
         { status: 400 }
       );
+    }
+
+    // Verifica que la orden pertenezca al taller de la sesión
+    const [ownedOrder] = await db
+      .select({ id: workOrders.id })
+      .from(workOrders)
+      .where(
+        and(eq(workOrders.id, body.workOrderId), eq(workOrders.organizationId, organizationId))
+      )
+      .limit(1);
+
+    if (!ownedOrder) {
+      return NextResponse.json({ error: 'Orden de trabajo no autorizada.' }, { status: 403 });
     }
 
     const [created] = await db
@@ -127,18 +147,22 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireWorkshopSession([
+    'WORKSHOP_OWNER',
+    'WORKSHOP_ADVISOR',
+  ]);
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const organizationId = session.organizationId;
     const body = (await request.json()) as {
-      organizationId?: string;
       requestId: string;
       awardedOfferId: string;
     };
-
-    const organizationId =
-      body.organizationId && UUID_REGEX.test(body.organizationId)
-        ? body.organizationId
-        : pilot.organizationId;
 
     if (!UUID_REGEX.test(body.requestId) || !UUID_REGEX.test(body.awardedOfferId)) {
       return NextResponse.json({ error: 'IDs de cotización inválidos.' }, { status: 400 });
@@ -165,9 +189,6 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ request: updated });
   } catch (error) {
     console.error('[PATCH /api/rfq]', error);
-    return NextResponse.json(
-      { error: 'No se pudo adjudicar la oferta.' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'No se pudo adjudicar la oferta.' }, { status: 500 });
   }
 }

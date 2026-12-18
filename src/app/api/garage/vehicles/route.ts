@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { ownerVehicles } from '@/db/garage-schema';
 import { assets } from '@/db/schema';
-import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+import { requireGarageSession, verifySameOrigin } from '@/lib/auth';
 import type { AssetType } from '@/types/autored';
 import { getRtvMonthFromPlate } from '@/utils/ecuadorRtv';
 import { formatPlateDisplay, normalizePlate } from '@/utils/whatsapp';
@@ -12,10 +12,16 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export async function POST(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const ownerId = session.ownerAccountId;
     const body = (await request.json()) as {
-      ownerId?: string;
       nickname?: string;
       assetType?: AssetType;
       plate: string;
@@ -27,10 +33,7 @@ export async function POST(request: NextRequest) {
       color?: string;
     };
 
-    const ownerId =
-      body.ownerId && UUID_REGEX.test(body.ownerId) ? body.ownerId : pilot.ownerId;
     const plateNormalized = normalizePlate(body.plate || '');
-
     if (!plateNormalized || !body.brand?.trim() || !body.model?.trim()) {
       return NextResponse.json(
         { error: 'Placa, marca y modelo son obligatorios.' },
@@ -39,7 +42,6 @@ export async function POST(request: NextRequest) {
     }
 
     const plateDisplay = formatPlateDisplay(plateNormalized);
-
     let [asset] = await db
       .select()
       .from(assets)
@@ -90,18 +92,21 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const ownerId = session.ownerAccountId;
     const body = (await request.json()) as {
-      ownerId?: string;
       id: string;
       nickname?: string;
       isActive?: boolean;
       allowWorkshopHistorySync?: boolean;
     };
-
-    const ownerId =
-      body.ownerId && UUID_REGEX.test(body.ownerId) ? body.ownerId : pilot.ownerId;
 
     if (!body.id || !UUID_REGEX.test(body.id)) {
       return NextResponse.json({ error: 'ID de vehículo inválido.' }, { status: 400 });

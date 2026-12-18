@@ -15,18 +15,18 @@ import {
   technicalRecords,
   workOrders,
 } from '@/db/schema';
-import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+import { requireGarageSession, verifySameOrigin } from '@/lib/auth';
 import type { PartOrigin } from '@/types/autored';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export async function GET(request: NextRequest) {
+export async function GET() {
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
-    const requestedOwnerId = request.nextUrl.searchParams.get('ownerId');
-    const ownerId =
-      requestedOwnerId && UUID_REGEX.test(requestedOwnerId) ? requestedOwnerId : pilot.ownerId;
+    const ownerId = session.ownerAccountId;
 
     const [owner] = await db
       .select({
@@ -94,7 +94,6 @@ export async function GET(request: NextRequest) {
           )
         )
         .orderBy(desc(ownerPrivateExpenses.expenseDate)),
-
       db
         .select()
         .from(ownerDocumentVault)
@@ -105,7 +104,6 @@ export async function GET(request: NextRequest) {
           )
         )
         .orderBy(desc(ownerDocumentVault.createdAt)),
-
       db
         .select()
         .from(ownerAlerts)
@@ -116,7 +114,6 @@ export async function GET(request: NextRequest) {
           )
         )
         .orderBy(desc(ownerAlerts.createdAt)),
-
       // Capa 1 Técnica (solo registros públicos del Pasaporte, cero precios)
       db
         .select({
@@ -142,7 +139,6 @@ export async function GET(request: NextRequest) {
           )
         )
         .orderBy(desc(technicalRecords.createdAt)),
-
       // Capa 2A Comercial cliente (NUNCA consulta internal_order_ledger ni sub_work_orders)
       db
         .select({
@@ -342,16 +338,19 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireGarageSession();
+  if (errorResponse) return errorResponse;
+
   try {
-    const pilot = await ensurePilotSeedData();
+    const ownerId = session.ownerAccountId;
     const body = (await request.json()) as {
-      ownerId?: string;
       lineId?: string;
       approvalState?: 'APPROVED' | 'REJECTED';
     };
-
-    const ownerId =
-      body.ownerId && UUID_REGEX.test(body.ownerId) ? body.ownerId : pilot.ownerId;
 
     if (
       !body.lineId ||
@@ -399,7 +398,6 @@ export async function PATCH(request: NextRequest) {
         approvedAt: commercialLineItems.approvedAt,
       });
 
-    // Si ya no quedan líneas pendientes, pasar la orden a IN_PROGRESS automáticamente
     const pendingRemaining = await db
       .select({ id: commercialLineItems.id })
       .from(commercialLineItems)

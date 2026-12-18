@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import {
   commercialLineItems,
@@ -9,6 +9,7 @@ import {
   technicalRecords,
   workOrders,
 } from '@/db/schema';
+import { requireWorkshopSession, verifySameOrigin } from '@/lib/auth';
 import { deductWorkshopStockForLine } from '@/lib/inventory';
 import type {
   ApprovalState,
@@ -25,16 +26,24 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: 'Origen no permitido.' }, { status: 403 });
+  }
+
+  const { session, errorResponse } = await requireWorkshopSession();
+  if (errorResponse) return errorResponse;
+
   try {
     const { id } = await context.params;
     if (!UUID_REGEX.test(id)) {
       return NextResponse.json({ error: 'ID de orden inválido.' }, { status: 400 });
     }
 
+    // Verifica que la orden pertenezca estrictamente al taller de la sesión
     const [existing] = await db
       .select()
       .from(workOrders)
-      .where(eq(workOrders.id, id))
+      .where(and(eq(workOrders.id, id), eq(workOrders.organizationId, session.organizationId)))
       .limit(1);
 
     if (!existing) {
@@ -88,11 +97,25 @@ export async function PATCH(
       };
     };
 
+    const isTechnician = session.role === 'WORKSHOP_TECHNICIAN';
+    const isOwner = session.role === 'WORKSHOP_OWNER';
+
+    // Un técnico no puede alterar presupuestos, cobros ni subórdenes
+    if (
+      isTechnician &&
+      (body.addLine || body.updateLineApproval || body.addPayment || body.addSubOrder)
+    ) {
+      return NextResponse.json(
+        { error: 'El rol Técnico solo puede actualizar el avance y diagnóstico técnico.' },
+        { status: 403 }
+      );
+    }
+
     // 1. Actualizar cabecera de la orden
     if (
       body.status !== undefined ||
       body.stageName !== undefined ||
-      body.assignedTechnician !== undefined ||
+      (!isTechnician && body.assignedTechnician !== undefined) ||
       body.nextServiceDate !== undefined ||
       body.nextServiceKm !== undefined
     ) {
@@ -101,14 +124,14 @@ export async function PATCH(
         .set({
           ...(body.status !== undefined ? { status: body.status } : {}),
           ...(body.stageName !== undefined ? { stageName: body.stageName } : {}),
-          ...(body.assignedTechnician !== undefined
+          ...(!isTechnician && body.assignedTechnician !== undefined
             ? { assignedTechnician: body.assignedTechnician }
             : {}),
           ...(body.nextServiceDate !== undefined ? { nextServiceDate: body.nextServiceDate } : {}),
           ...(body.nextServiceKm !== undefined ? { nextServiceKm: body.nextServiceKm } : {}),
           updatedAt: new Date(),
         })
-        .where(eq(workOrders.id, id));
+        .where(and(eq(workOrders.id, id), eq(workOrders.organizationId, session.organizationId)));
     }
 
     // 2. Actualizar Capa 1 (técnica)
@@ -130,7 +153,12 @@ export async function PATCH(
             ? { shareInPassport: body.technical.shareInPassport }
             : {}),
         })
-        .where(eq(technicalRecords.workOrderId, id));
+        .where(
+          and(
+            eq(technicalRecords.workOrderId, id),
+            eq(technicalRecords.organizationId, session.organizationId)
+          )
+        );
     }
 
     // 3. Agregar línea comercial (Capa 2A) + descuento Kardex SOLO si es WORKSHOP_STOCK
@@ -171,7 +199,7 @@ export async function PATCH(
       }
     }
 
-    // 4. Actualizar aprobación de línea
+    // 4. Actualizar aprobación de línea (verificando pertenencia a orden y taller)
     if (body.updateLineApproval && UUID_REGEX.test(body.updateLineApproval.lineId)) {
       await db
         .update(commercialLineItems)
@@ -179,7 +207,13 @@ export async function PATCH(
           approvalState: body.updateLineApproval.approvalState,
           approvedAt: new Date(),
         })
-        .where(eq(commercialLineItems.id, body.updateLineApproval.lineId));
+        .where(
+          and(
+            eq(commercialLineItems.id, body.updateLineApproval.lineId),
+            eq(commercialLineItems.workOrderId, id),
+            eq(commercialLineItems.organizationId, session.organizationId)
+          )
+        );
     }
 
     // 5. Registrar cobro / abono
@@ -221,8 +255,8 @@ export async function PATCH(
       createdSubOrder = sub;
     }
 
-    // 7. Actualizar Capa 3 privada del taller
-    if (body.internalLedger) {
+    // 7. Actualizar Capa 3 privada del taller (EXCLUSIVO para Dueño del taller)
+    if (isOwner && body.internalLedger) {
       await db
         .update(internalOrderLedger)
         .set({
@@ -237,7 +271,12 @@ export async function PATCH(
             : {}),
           updatedAt: new Date(),
         })
-        .where(eq(internalOrderLedger.workOrderId, id));
+        .where(
+          and(
+            eq(internalOrderLedger.workOrderId, id),
+            eq(internalOrderLedger.organizationId, session.organizationId)
+          )
+        );
     }
 
     return NextResponse.json({
