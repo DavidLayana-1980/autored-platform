@@ -44,6 +44,17 @@ import {
   INITIAL_PRIVATE_LIBRARY,
 } from '@/data/seedOrders';
 import {
+  createInventoryItemInDb,
+  createOrderInDb,
+  decideClientLineInDb,
+  fetchInventoryFromDb,
+  fetchOrdersFromDb,
+  isValidUuid,
+  registerInventoryPurchaseInDb,
+  submitPartnerSubOrderInDb,
+  syncOrderDiffToDb,
+} from '@/lib/workshopApi';
+import {
   ApprovalState,
   PrivateLibraryDoc,
   SubWorkOrder,
@@ -76,6 +87,7 @@ type ActiveRoute =
 type OrderFilter = 'ALL' | 'ACTIVE' | 'AWAITING_APPROVAL' | 'BENCH_PARTS';
 
 export function AutoRedApp() {
+  const [dbOrgId, setDbOrgId] = useState<string | null>(null);
   const [profile, setProfile] = useState<WorkshopProfile>(WORKSHOP_PRESETS.DIAGNOSTIC);
   const [fiscalSettings, setFiscalSettings] = useState<FiscalProfileSettings>({
     legalName: 'TecniAuto Pichincha S.A.S.',
@@ -83,6 +95,7 @@ export function AutoRedApp() {
     sriEnabled: true,
     isPublicListed: true,
   });
+
   const [orders, setOrders] = useState<WorkOrder[]>(INITIAL_ORDERS);
   const [inventoryItems, setInventoryItems] =
     useState<InventoryItemWithWarehouse[]>(INITIAL_INVENTORY);
@@ -104,28 +117,72 @@ export function AutoRedApp() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
 
-  // Hidratación segura en cliente (Next.js SSR-safe)
+  // Carga inicial desde PostgreSQL (con caché local secundaria para perfil/módulos en transición)
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed.profile) setProfile(parsed.profile);
-        if (parsed.fiscalSettings) setFiscalSettings(parsed.fiscalSettings);
-        if (parsed.orders) setOrders(parsed.orders);
-        if (parsed.inventoryItems) setInventoryItems(parsed.inventoryItems);
-        if (parsed.movements) setMovements(parsed.movements);
-        if (parsed.billingDocs) setBillingDocs(parsed.billingDocs);
-        if (parsed.fleets) setFleets(parsed.fleets);
-        if (parsed.partsRfqs) setPartsRfqs(parsed.partsRfqs);
-        if (parsed.insuranceClaims) setInsuranceClaims(parsed.insuranceClaims);
-        if (parsed.libraryDocs) setLibraryDocs(parsed.libraryDocs);
+    let cancelled = false;
+
+    const hydrate = async () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw && !cancelled) {
+          const parsed = JSON.parse(raw);
+          if (parsed.profile) setProfile(parsed.profile);
+          if (parsed.fiscalSettings) setFiscalSettings(parsed.fiscalSettings);
+          if (parsed.billingDocs) setBillingDocs(parsed.billingDocs);
+          if (parsed.fleets) setFleets(parsed.fleets);
+          if (parsed.partsRfqs) setPartsRfqs(parsed.partsRfqs);
+          if (parsed.insuranceClaims) setInsuranceClaims(parsed.insuranceClaims);
+          if (parsed.libraryDocs) setLibraryDocs(parsed.libraryDocs);
+        }
+      } catch {
+        // Ignorar si no existe caché local válida
       }
-    } catch {
-      // Ignorar si no existe estado guardado
-    } finally {
-      hydratedRef.current = true;
-    }
+
+      try {
+        const [ordersRes, inventoryRes] = await Promise.all([
+          fetchOrdersFromDb(),
+          fetchInventoryFromDb(),
+        ]);
+
+        if (cancelled) return;
+
+        const resolvedOrgId = ordersRes.organizationId || inventoryRes.organizationId || null;
+        if (resolvedOrgId) {
+          setDbOrgId(resolvedOrgId);
+        }
+        if (Array.isArray(ordersRes.orders)) {
+          setOrders(ordersRes.orders);
+        }
+        if (Array.isArray(inventoryRes.items)) {
+          setInventoryItems(inventoryRes.items);
+        }
+        if (Array.isArray(inventoryRes.movements)) {
+          setMovements(inventoryRes.movements);
+        }
+      } catch {
+        // Fallback offline a caché local si la API/PostgreSQL no está disponible
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw && !cancelled) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed.orders)) setOrders(parsed.orders);
+            if (Array.isArray(parsed.inventoryItems)) setInventoryItems(parsed.inventoryItems);
+            if (Array.isArray(parsed.movements)) setMovements(parsed.movements);
+          }
+        } catch {
+          // Mantener semillas iniciales
+        }
+      } finally {
+        if (!cancelled) {
+          hydratedRef.current = true;
+        }
+      }
+    };
+
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -164,19 +221,87 @@ export function AutoRedApp() {
 
   const pendingSyncCount = useMemo(() => orders.filter((o) => !o.synced).length, [orders]);
 
-  const handleSyncOfflineQueue = () => {
+  const handleSyncOfflineQueue = async () => {
     setOfflineMode(false);
-    setOrders((prev) => prev.map((o) => ({ ...o, synced: true })));
+    const unsynced = orders.filter((o) => !o.synced);
+
+    for (const pendingOrder of unsynced) {
+      try {
+        if (!isValidUuid(pendingOrder.id)) {
+          await createOrderInDb(pendingOrder, dbOrgId ?? undefined);
+        } else {
+          await syncOrderDiffToDb(pendingOrder, pendingOrder);
+        }
+      } catch {
+        // Mantener pendiente si falla alguna orden puntual
+      }
+    }
+
+    try {
+      const [ordersRes, inventoryRes] = await Promise.all([
+        fetchOrdersFromDb(dbOrgId ?? undefined),
+        fetchInventoryFromDb(dbOrgId ?? undefined),
+      ]);
+      setOrders(ordersRes.orders);
+      setInventoryItems(inventoryRes.items);
+      setMovements(inventoryRes.movements);
+    } catch {
+      setOrders((prev) => prev.map((o) => ({ ...o, synced: true })));
+    }
   };
 
   const handleCreateOrder = (newOrder: WorkOrder) => {
-    setOrders((prev) => [newOrder, ...prev]);
-    setRoute({ type: 'ORDER_DETAIL', orderId: newOrder.id });
+    const tempId = newOrder.id;
+    const optimisticOrder: WorkOrder = {
+      ...newOrder,
+      organizationId: dbOrgId ?? newOrder.organizationId,
+      synced: !offlineMode,
+    };
+
+    setOrders((prev) => [optimisticOrder, ...prev]);
+    setRoute({ type: 'ORDER_DETAIL', orderId: tempId });
+
+    if (offlineMode) return;
+
+    void createOrderInDb(optimisticOrder, dbOrgId ?? undefined)
+      .then((persisted) => {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === tempId ? { ...persisted, synced: true } : o))
+        );
+        setRoute((currentRoute) =>
+          currentRoute.type === 'ORDER_DETAIL' && currentRoute.orderId === tempId
+            ? { type: 'ORDER_DETAIL', orderId: persisted.id }
+            : currentRoute
+        );
+      })
+      .catch(() => {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === tempId ? { ...o, synced: false } : o))
+        );
+      });
   };
 
   const handleUpdateOrder = (updated: WorkOrder) => {
-    const withSync = offlineMode ? { ...updated, synced: false } : updated;
+    const previousOrder = orders.find((o) => o.id === updated.id);
+    const withSync: WorkOrder = offlineMode ? { ...updated, synced: false } : updated;
+
     setOrders((prev) => prev.map((o) => (o.id === updated.id ? withSync : o)));
+
+    if (offlineMode || !previousOrder || !isValidUuid(updated.id)) return;
+
+    void syncOrderDiffToDb(previousOrder, updated)
+      .then((persisted) => {
+        if (persisted) {
+          setOrders((prev) =>
+            prev.map((o) => (o.id === persisted.id ? { ...persisted, synced: true } : o))
+          );
+        }
+      })
+      .catch(() => {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === updated.id ? { ...o, synced: false } : o))
+        );
+      });
   };
 
   /** Despachar un repuesto propio de bodega a una orden -> descuenta Kardex solo WORKSHOP_STOCK */
@@ -188,9 +313,13 @@ export function AutoRedApp() {
     if (!targetOrder || item.stockOnHand <= 0) return;
 
     const nextStock = Number((item.stockOnHand - 1).toFixed(2));
+    const nowIso = new Date().toISOString();
+    const newLineId = `cl-inv-${Date.now()}`;
+
     setInventoryItems((prev) =>
       prev.map((inv) => (inv.id === item.id ? { ...inv, stockOnHand: nextStock } : inv))
     );
+
     setMovements((prev) => [
       {
         id: `mov-${Date.now()}`,
@@ -204,17 +333,18 @@ export function AutoRedApp() {
         orderNumber: targetOrder.orderNumber,
         partOrigin: 'WORKSHOP_STOCK',
         notes: `Despacho directo desde ${item.warehouse} a orden ${targetOrder.orderNumber}`,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       },
       ...prev,
     ]);
 
-    handleUpdateOrder({
+    const nextOrder: WorkOrder = {
       ...targetOrder,
+      synced: !offlineMode,
       commercialLines: [
         ...targetOrder.commercialLines,
         {
-          id: `cl-inv-${Date.now()}`,
+          id: newLineId,
           catalogCode: item.sku,
           lineType: 'PART',
           description: item.name,
@@ -223,7 +353,7 @@ export function AutoRedApp() {
           quantity: 1,
           unitPrice: item.salePrice,
           approvalState: 'APPROVED',
-          approvedAt: new Date().toISOString(),
+          approvedAt: nowIso,
         },
       ],
       internalLedger: {
@@ -232,8 +362,49 @@ export function AutoRedApp() {
           (targetOrder.internalLedger.partsActualCost + item.averageCost).toFixed(2)
         ),
       },
-      updatedAt: new Date().toISOString(),
-    });
+      updatedAt: nowIso,
+    };
+
+    setOrders((prev) => prev.map((o) => (o.id === targetOrder.id ? nextOrder : o)));
+
+    if (offlineMode || !isValidUuid(targetOrder.id)) return;
+
+    void syncOrderDiffToDb(targetOrder, nextOrder, {
+      inventoryItemIdByLineId: { [newLineId]: item.id },
+    })
+      .then(async (persisted) => {
+        if (persisted) {
+          setOrders((prev) =>
+            prev.map((o) => (o.id === persisted.id ? { ...persisted, synced: true } : o))
+          );
+        }
+        const invRes = await fetchInventoryFromDb(dbOrgId ?? undefined);
+        setInventoryItems(invRes.items);
+        setMovements(invRes.movements);
+      })
+      .catch(() => {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === targetOrder.id ? { ...o, synced: false } : o))
+        );
+      });
+  };
+
+  /** Crear ítem nuevo en bodega y persistirlo en PostgreSQL */
+  const handleAddInventoryItem = (item: InventoryItemWithWarehouse) => {
+    const tempId = item.id;
+    setInventoryItems((prev) => [item, ...prev]);
+
+    if (offlineMode) return;
+
+    void createInventoryItemInDb(item, dbOrgId ?? undefined)
+      .then((persisted) => {
+        setInventoryItems((prev) =>
+          prev.map((inv) => (inv.id === tempId ? persisted : inv))
+        );
+      })
+      .catch(() => {
+        // Mantener registro local si falla la red
+      });
   };
 
   /** Registrar compra / ingreso a bodega con recálculo de costo promedio */
@@ -245,6 +416,7 @@ export function AutoRedApp() {
   ) => {
     const target = inventoryItems.find((i) => i.id === itemId);
     if (!target) return;
+
     const nextBalance = Number((target.stockOnHand + quantity).toFixed(2));
     const weightedAvg =
       nextBalance > 0
@@ -261,6 +433,7 @@ export function AutoRedApp() {
         i.id === itemId ? { ...i, stockOnHand: nextBalance, averageCost: weightedAvg } : i
       )
     );
+
     setMovements((prev) => [
       {
         id: `mov-${Date.now()}`,
@@ -276,6 +449,24 @@ export function AutoRedApp() {
       },
       ...prev,
     ]);
+
+    if (offlineMode || !isValidUuid(itemId)) return;
+
+    void registerInventoryPurchaseInDb({
+      organizationId: dbOrgId ?? undefined,
+      itemId,
+      quantity,
+      unitCost,
+      notes,
+    })
+      .then(async () => {
+        const invRes = await fetchInventoryFromDb(dbOrgId ?? undefined);
+        setInventoryItems(invRes.items);
+        setMovements(invRes.movements);
+      })
+      .catch(() => {
+        // Mantener estado optimista si falla la red
+      });
   };
 
   /** Adjudicar cotización de almacén externo -> agrega a orden como THIRD_PARTY_BOUGHT (no descuadra Kardex) */
@@ -357,6 +548,8 @@ export function AutoRedApp() {
   };
 
   const handleClientDecision = (orderId: string, lineId: string, state: ApprovalState) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
@@ -378,6 +571,12 @@ export function AutoRedApp() {
         };
       })
     );
+
+    if (offlineMode || !targetOrder?.clientShareToken) return;
+
+    void decideClientLineInDb(targetOrder.clientShareToken, lineId, state).catch(() => {
+      // Mantener decisión local si no hay conexión
+    });
   };
 
   const handlePartnerSubOrderUpdate = (orderId: string, updatedSub: SubWorkOrder) => {
@@ -392,6 +591,12 @@ export function AutoRedApp() {
           : o
       )
     );
+
+    if (offlineMode || !updatedSub.guestToken) return;
+
+    void submitPartnerSubOrderInDb(updatedSub.guestToken, updatedSub).catch(() => {
+      // Mantener actualización local si no hay conexión
+    });
   };
 
   const handleSaveInsuranceClaim = (claim: InsuranceClaim) => {
@@ -406,6 +611,7 @@ export function AutoRedApp() {
   const filteredOrders = useMemo(() => {
     const cleanSearch = searchQuery.trim().toLowerCase();
     const plateSearch = normalizePlate(searchQuery);
+
     return orders.filter((order) => {
       if (orderFilter === 'ACTIVE' && order.status === 'DELIVERED') return false;
       if (orderFilter === 'AWAITING_APPROVAL' && order.status !== 'AWAITING_APPROVAL') return false;
@@ -418,10 +624,12 @@ export function AutoRedApp() {
         return false;
       }
       if (!cleanSearch) return true;
+
       const plateMatch =
         order.asset.plateNormalized && plateSearch
           ? order.asset.plateNormalized.includes(plateSearch)
           : false;
+
       return (
         plateMatch ||
         order.orderNumber.toLowerCase().includes(cleanSearch) ||
@@ -592,6 +800,7 @@ export function AutoRedApp() {
                   <Sliders className="w-4 h-4 text-blue-700" />
                   Perfil taller y SRI
                 </button>
+
                 <button
                   type="button"
                   onClick={() => setOfflineMode((v) => !v)}
@@ -604,10 +813,11 @@ export function AutoRedApp() {
                   <CloudOff className="w-4 h-4" />
                   {offlineMode ? 'Sin señal (offline)' : 'Modo sin señal'}
                 </button>
+
                 {pendingSyncCount > 0 && (
                   <button
                     type="button"
-                    onClick={handleSyncOfflineQueue}
+                    onClick={() => void handleSyncOfflineQueue()}
                     className="min-h-[42px] px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -736,7 +946,9 @@ export function AutoRedApp() {
                         <span aria-hidden="true">·</span>
                         <span className="font-mono">{order.orderNumber}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{order.stageName ? order.stageName : ORDER_STATUS_LABELS[order.status]}</span>
+                        <span>
+                          {order.stageName ? order.stageName : ORDER_STATUS_LABELS[order.status]}
+                        </span>
                         {hasClaim && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -774,7 +986,7 @@ export function AutoRedApp() {
           <InventoryView
             items={inventoryItems}
             movements={movements}
-            onAddItem={(item) => setInventoryItems((prev) => [item, ...prev])}
+            onAddItem={handleAddInventoryItem}
             onRegisterPurchase={handleRegisterInventoryPurchase}
           />
         )}

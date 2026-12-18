@@ -1,15 +1,8 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import {
-  Bell,
-  Car,
-  FileCheck2,
-  MapPin,
-  Wallet,
-  Wrench,
-} from 'lucide-react';
+import { Bell, Car, FileCheck2, MapPin, RefreshCw, Wallet, Wrench } from 'lucide-react';
 import { GarageDirectoryBookingView } from '@/components/garage/GarageDirectoryBookingView';
 import { GarageExpensesView } from '@/components/garage/GarageExpensesView';
 import { GaragePassportOrdersView } from '@/components/garage/GaragePassportOrdersView';
@@ -39,8 +32,9 @@ import type {
 
 type GarageSection = 'VEHICLES' | 'EXPENSES' | 'VAULT' | 'PASSPORT' | 'DIRECTORY';
 
-/** Clave local 100% aislada de AutoRed Talleres (B2B) */
 const GARAGE_STORAGE_KEY = 'autored_garage_b2c_v1';
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 interface PersistedGarageState {
   owner?: OwnerAccountProfile;
@@ -70,14 +64,44 @@ export const AutoRedGarageApp: React.FC = () => {
   const [section, setSection] = useState<GarageSection>('VEHICLES');
   const [selectedAssetId, setSelectedAssetId] = useState<string>('ALL');
   const [clientNow, setClientNow] = useState<Date | null>(null);
+  const [syncing, setSyncing] = useState(false);
   const hydratedRef = useRef(false);
 
-  // Hidratación SSR-safe en cliente (sin disparar cascading renders)
+  const loadFromPostgreSql = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const res = await fetch('/api/garage/overview', { cache: 'no-store' });
+      if (!res.ok) return false;
+      const data = (await res.json()) as {
+        owner: OwnerAccountProfile;
+        vehicles: GarageVehicle[];
+        expenses: GaragePrivateExpense[];
+        documents: GarageVaultDocument[];
+        alerts: GarageAlert[];
+        passportRecords: GaragePassportRecord[];
+        activeWorkshopOrders: GarageActiveWorkshopOrder[];
+      };
+      setOwner(data.owner);
+      setVehicles(data.vehicles);
+      setExpenses(data.expenses);
+      setDocuments(data.documents);
+      setAlerts(data.alerts);
+      setPassportRecords(data.passportRecords);
+      setWorkshopOrders(data.activeWorkshopOrders);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setSyncing(false);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
       setClientNow(new Date());
+      // 1. Cargar caché offline local primero para respuesta instantánea
       try {
         const raw = localStorage.getItem(GARAGE_STORAGE_KEY);
         if (raw) {
@@ -92,15 +116,18 @@ export const AutoRedGarageApp: React.FC = () => {
           if (parsed.bookings) setBookings(parsed.bookings);
         }
       } catch {
-        // Ignorar estado corrupto
+        // Ignorar estado local corrupto
       } finally {
         hydratedRef.current = true;
       }
+
+      // 2. Hidratar en vivo desde PostgreSQL (fuente de verdad)
+      void loadFromPostgreSql();
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadFromPostgreSql]);
 
   useEffect(() => {
     if (!hydratedRef.current) return;
@@ -133,12 +160,168 @@ export const AutoRedGarageApp: React.FC = () => {
     [workshopOrders]
   );
 
-  const openAlertsCount = useMemo(
-    () => alerts.filter((a) => !a.isResolved).length,
-    [alerts]
-  );
+  const openAlertsCount = useMemo(() => alerts.filter((a) => !a.isResolved).length, [alerts]);
 
-  const handleDecideQuoteLine = (
+  const handleAddVehicle = async (vehicle: GarageVehicle) => {
+    setVehicles((prev) => [vehicle, ...prev]);
+    try {
+      const res = await fetch('/api/garage/vehicles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerId: owner.id,
+          nickname: vehicle.nickname,
+          assetType: vehicle.assetType,
+          plate: vehicle.plateDisplay,
+          vin: vehicle.vin,
+          brand: vehicle.brand,
+          model: vehicle.model,
+          year: vehicle.year,
+          fuelType: vehicle.fuelType,
+          color: vehicle.color,
+        }),
+      });
+      if (res.ok) {
+        await loadFromPostgreSql();
+      }
+    } catch {
+      // Permanece en caché local si está offline
+    }
+  };
+
+  const handleUpdateVehicle = async (updated: GarageVehicle) => {
+    setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+    if (!UUID_REGEX.test(updated.id)) return;
+    try {
+      await fetch('/api/garage/vehicles', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerId: owner.id,
+          id: updated.id,
+          nickname: updated.nickname,
+          isActive: updated.isActive,
+          allowWorkshopHistorySync: updated.allowWorkshopHistorySync,
+        }),
+      });
+    } catch {
+      // Respaldo offline activo
+    }
+  };
+
+  const handleAddExpense = async (expense: GaragePrivateExpense) => {
+    setExpenses((prev) => [expense, ...prev]);
+    if (!UUID_REGEX.test(owner.id) || !UUID_REGEX.test(expense.assetId)) return;
+    try {
+      const res = await fetch('/api/garage/expenses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerId: owner.id,
+          assetId: expense.assetId,
+          category: expense.category,
+          amount: expense.amount,
+          odometerReading: expense.odometerReading,
+          expenseDate: expense.expenseDate,
+          notes: expense.notes,
+          receiptUrl: expense.receiptUrl,
+        }),
+      });
+      if (res.ok) {
+        await loadFromPostgreSql();
+      }
+    } catch {
+      // Respaldo offline activo
+    }
+  };
+
+  const handleDeleteExpense = async (id: string) => {
+    setExpenses((prev) => prev.filter((e) => e.id !== id));
+    if (!UUID_REGEX.test(id) || !UUID_REGEX.test(owner.id)) return;
+    try {
+      await fetch(`/api/garage/expenses?id=${id}&ownerId=${owner.id}`, { method: 'DELETE' });
+    } catch {
+      // Respaldo offline activo
+    }
+  };
+
+  const handleAddDocument = async (doc: GarageVaultDocument) => {
+    setDocuments((prev) => [doc, ...prev]);
+    if (!UUID_REGEX.test(doc.assetId)) return;
+    try {
+      const res = await fetch('/api/garage/vault', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'DOCUMENT',
+          ownerId: owner.id,
+          assetId: doc.assetId,
+          docType: doc.docType,
+          title: doc.title,
+          fileUrl: doc.fileUrl,
+          expiresOn: doc.expiresOn,
+        }),
+      });
+      if (res.ok) await loadFromPostgreSql();
+    } catch {
+      // Respaldo offline activo
+    }
+  };
+
+  const handleDeleteDocument = async (id: string) => {
+    setDocuments((prev) => prev.filter((d) => d.id !== id));
+    if (!UUID_REGEX.test(id)) return;
+    try {
+      await fetch(`/api/garage/vault?id=${id}&ownerId=${owner.id}`, { method: 'DELETE' });
+    } catch {
+      // Respaldo offline activo
+    }
+  };
+
+  const handleAddAlert = async (alert: GarageAlert) => {
+    setAlerts((prev) => [alert, ...prev]);
+    if (!UUID_REGEX.test(alert.assetId)) return;
+    try {
+      const res = await fetch('/api/garage/vault', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'ALERT',
+          ownerId: owner.id,
+          assetId: alert.assetId,
+          alertType: alert.alertType,
+          title: alert.title,
+          dueDate: alert.dueDate,
+          dueKm: alert.dueKm,
+        }),
+      });
+      if (res.ok) await loadFromPostgreSql();
+    } catch {
+      // Respaldo offline activo
+    }
+  };
+
+  const handleToggleAlert = async (id: string) => {
+    const target = alerts.find((a) => a.id === id);
+    const nextResolved = target ? !target.isResolved : true;
+    setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, isResolved: nextResolved } : a)));
+    if (!UUID_REGEX.test(id)) return;
+    try {
+      await fetch('/api/garage/vault', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerId: owner.id,
+          alertId: id,
+          isResolved: nextResolved,
+        }),
+      });
+    } catch {
+      // Respaldo offline activo
+    }
+  };
+
+  const handleDecideQuoteLine = async (
     orderId: string,
     lineId: string,
     approvalState: Exclude<ApprovalState, 'PENDING'>
@@ -160,6 +343,21 @@ export const AutoRedGarageApp: React.FC = () => {
         };
       })
     );
+
+    if (!UUID_REGEX.test(lineId)) return;
+    try {
+      await fetch('/api/garage/overview', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerId: owner.id,
+          lineId,
+          approvalState,
+        }),
+      });
+    } catch {
+      // Respaldo offline activo
+    }
   };
 
   const navItems: Array<{
@@ -177,10 +375,8 @@ export const AutoRedGarageApp: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Barra superior limpia de 3 zonas */}
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          {/* Zona 1: Marca */}
           <div className="flex items-center gap-2 shrink-0">
             <span className="w-8 h-8 rounded-lg bg-blue-700 text-white font-bold text-sm flex items-center justify-center">
               AG
@@ -190,7 +386,6 @@ export const AutoRedGarageApp: React.FC = () => {
             </span>
           </div>
 
-          {/* Zona 2: Navegación principal (máx 5 ítems, una sola línea) */}
           <nav className="hidden md:flex items-center gap-1" aria-label="Navegación AutoRed Garage">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -222,13 +417,12 @@ export const AutoRedGarageApp: React.FC = () => {
             })}
           </nav>
 
-          {/* Zona 3: Selector rápido de vehículo + enlace a AutoRed Talleres */}
           <div className="flex items-center gap-2 shrink-0">
             <select
               aria-label="Filtrar por vehículo"
               value={selectedAssetId}
               onChange={(e) => setSelectedAssetId(e.target.value)}
-              className="min-h-[40px] max-w-[170px] sm:max-w-[220px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800"
+              className="min-h-[40px] max-w-[155px] sm:max-w-[200px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800"
             >
               <option value="ALL">Todos ({activeVehicles.length} veh.)</option>
               {activeVehicles.map((v) => (
@@ -237,6 +431,17 @@ export const AutoRedGarageApp: React.FC = () => {
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => void loadFromPostgreSql()}
+              disabled={syncing}
+              className="min-h-[40px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+              title="Actualizar desde base de datos"
+              aria-label="Actualizar datos"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-blue-700' : ''}`} />
+            </button>
 
             <Link
               href="/"
@@ -249,7 +454,6 @@ export const AutoRedGarageApp: React.FC = () => {
           </div>
         </div>
 
-        {/* Navegación táctil en móvil */}
         <div className="md:hidden border-t border-slate-100 px-3 py-2 flex items-center gap-1 overflow-x-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -274,19 +478,16 @@ export const AutoRedGarageApp: React.FC = () => {
         </div>
       </header>
 
-      {/* Contenido principal */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         {section === 'VEHICLES' && (
           <GarageVehiclesView
-            vehicles={vehicles}
             referenceDate={clientNow}
+            vehicles={vehicles}
             expenses={expenses}
             alerts={alerts}
             workshopOrders={workshopOrders}
-            onAddVehicle={(vehicle) => setVehicles((prev) => [vehicle, ...prev])}
-            onUpdateVehicle={(updated) =>
-              setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)))
-            }
+            onAddVehicle={(v) => void handleAddVehicle(v)}
+            onUpdateVehicle={(v) => void handleUpdateVehicle(v)}
             onJumpToSection={(targetSection, assetId) => {
               setSelectedAssetId(assetId);
               setSection(targetSection);
@@ -296,30 +497,26 @@ export const AutoRedGarageApp: React.FC = () => {
 
         {section === 'EXPENSES' && (
           <GarageExpensesView
-            vehicles={vehicles}
             referenceDate={clientNow}
+            vehicles={vehicles}
             selectedAssetId={selectedAssetId}
             expenses={expenses}
-            onAddExpense={(expense) => setExpenses((prev) => [expense, ...prev])}
-            onDeleteExpense={(id) => setExpenses((prev) => prev.filter((e) => e.id !== id))}
+            onAddExpense={(e) => void handleAddExpense(e)}
+            onDeleteExpense={(id) => void handleDeleteExpense(id)}
           />
         )}
 
         {section === 'VAULT' && (
           <GarageVaultAlertsView
-            vehicles={vehicles}
             referenceDate={clientNow}
+            vehicles={vehicles}
             selectedAssetId={selectedAssetId}
             documents={documents}
             alerts={alerts}
-            onAddDocument={(doc) => setDocuments((prev) => [doc, ...prev])}
-            onDeleteDocument={(id) => setDocuments((prev) => prev.filter((d) => d.id !== id))}
-            onAddAlert={(alert) => setAlerts((prev) => [alert, ...prev])}
-            onToggleAlert={(id) =>
-              setAlerts((prev) =>
-                prev.map((a) => (a.id === id ? { ...a, isResolved: !a.isResolved } : a))
-              )
-            }
+            onAddDocument={(d) => void handleAddDocument(d)}
+            onDeleteDocument={(id) => void handleDeleteDocument(id)}
+            onAddAlert={(a) => void handleAddAlert(a)}
+            onToggleAlert={(id) => void handleToggleAlert(id)}
           />
         )}
 
@@ -329,15 +526,15 @@ export const AutoRedGarageApp: React.FC = () => {
             selectedAssetId={selectedAssetId}
             passportRecords={passportRecords}
             workshopOrders={workshopOrders}
-            onDecideQuoteLine={handleDecideQuoteLine}
+            onDecideQuoteLine={(oId, lId, state) => void handleDecideQuoteLine(oId, lId, state)}
           />
         )}
 
         {section === 'DIRECTORY' && (
           <GarageDirectoryBookingView
+            referenceDate={clientNow}
             owner={owner}
             vehicles={vehicles}
-            referenceDate={clientNow}
             selectedAssetId={selectedAssetId}
             workshops={VERIFIED_DIRECTORY_WORKSHOPS}
             bookings={bookings}
@@ -346,7 +543,6 @@ export const AutoRedGarageApp: React.FC = () => {
         )}
       </main>
 
-      {/* Pie discreto con datos de cuenta */}
       <footer className="border-t border-slate-200 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
           <span>

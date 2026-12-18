@@ -15,28 +15,18 @@ import {
   technicalRecords,
   workOrders,
 } from '@/db/schema';
+import { ensurePilotSeedData } from '@/lib/bootstrapDb';
+import type { PartOrigin } from '@/types/autored';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-/**
- * GET /api/garage/overview?ownerId=<uuid>
- *
- * Muralla de privacidad B2C <-> B2B:
- *  - Lee tablas privadas owner_* filtradas estrictamente por ownerId.
- *  - Lee Capa 1 (technical_records con shareInPassport = true) sin precios.
- *  - Lee Capa 2A (work_orders + commercial_line_items aprobables por el cliente).
- *  - JAMÁS consulta internal_order_ledger ni sub_work_orders.
- */
 export async function GET(request: NextRequest) {
   try {
-    const ownerId = request.nextUrl.searchParams.get('ownerId');
-    if (!ownerId || !UUID_REGEX.test(ownerId)) {
-      return NextResponse.json(
-        { error: 'Parámetro ownerId (UUID) es obligatorio.' },
-        { status: 400 }
-      );
-    }
+    const pilot = await ensurePilotSeedData();
+    const requestedOwnerId = request.nextUrl.searchParams.get('ownerId');
+    const ownerId =
+      requestedOwnerId && UUID_REGEX.test(requestedOwnerId) ? requestedOwnerId : pilot.ownerId;
 
     const [owner] = await db
       .select({
@@ -76,14 +66,14 @@ export async function GET(request: NextRequest) {
       })
       .from(ownerVehicles)
       .innerJoin(assets, eq(ownerVehicles.assetId, assets.id))
-      .where(and(eq(ownerVehicles.ownerAccountId, ownerId), eq(ownerVehicles.isActive, true)))
+      .where(eq(ownerVehicles.ownerAccountId, ownerId))
       .orderBy(desc(ownerVehicles.linkedAt));
 
     const assetIds = linkedVehicles.map((v) => v.assetId);
 
     if (assetIds.length === 0) {
       return NextResponse.json({
-        owner,
+        owner: { ...owner, email: owner.email ?? '', idNumber: owner.idNumber ?? undefined },
         vehicles: [],
         expenses: [],
         documents: [],
@@ -131,6 +121,7 @@ export async function GET(request: NextRequest) {
       db
         .select({
           id: technicalRecords.id,
+          workOrderId: technicalRecords.workOrderId,
           assetId: technicalRecords.assetId,
           customerComplaint: technicalRecords.customerComplaint,
           technicalDiagnosis: technicalRecords.technicalDiagnosis,
@@ -152,7 +143,7 @@ export async function GET(request: NextRequest) {
         )
         .orderBy(desc(technicalRecords.createdAt)),
 
-      // Capa 2A Comercial cliente (sin costos internos ni subórdenes)
+      // Capa 2A Comercial cliente (NUNCA consulta internal_order_ledger ni sub_work_orders)
       db
         .select({
           id: workOrders.id,
@@ -162,6 +153,8 @@ export async function GET(request: NextRequest) {
           stageName: workOrders.stageName,
           usageReading: workOrders.usageReading,
           usageUnit: workOrders.usageUnit,
+          nextServiceKm: workOrders.nextServiceKm,
+          nextServiceDate: workOrders.nextServiceDate,
           clientShareToken: workOrders.clientShareToken,
           updatedAt: workOrders.updatedAt,
           workshopName: organizations.tradeName,
@@ -174,46 +167,170 @@ export async function GET(request: NextRequest) {
         .orderBy(desc(workOrders.updatedAt)),
     ]);
 
-    const orderIds = orderRows.map((o) => o.id);
-    const lines =
-      orderIds.length > 0
-        ? await db
-            .select({
-              id: commercialLineItems.id,
-              workOrderId: commercialLineItems.workOrderId,
-              lineType: commercialLineItems.lineType,
-              description: commercialLineItems.description,
-              partOrigin: commercialLineItems.partOrigin,
-              warrantyMonths: commercialLineItems.warrantyMonths,
-              quantity: commercialLineItems.quantity,
-              unitPrice: commercialLineItems.unitPrice,
-              approvalState: commercialLineItems.approvalState,
-              approvedAt: commercialLineItems.approvedAt,
-            })
-            .from(commercialLineItems)
-            .where(inArray(commercialLineItems.workOrderId, orderIds))
-        : [];
+    const allOrderIds = Array.from(
+      new Set([...orderRows.map((o) => o.id), ...passportRows.map((p) => p.workOrderId)])
+    );
+
+    const [lines, techByOrder] =
+      allOrderIds.length > 0
+        ? await Promise.all([
+            db
+              .select({
+                id: commercialLineItems.id,
+                workOrderId: commercialLineItems.workOrderId,
+                lineType: commercialLineItems.lineType,
+                description: commercialLineItems.description,
+                partOrigin: commercialLineItems.partOrigin,
+                warrantyMonths: commercialLineItems.warrantyMonths,
+                quantity: commercialLineItems.quantity,
+                unitPrice: commercialLineItems.unitPrice,
+                approvalState: commercialLineItems.approvalState,
+                approvedAt: commercialLineItems.approvedAt,
+              })
+              .from(commercialLineItems)
+              .where(inArray(commercialLineItems.workOrderId, allOrderIds)),
+            db
+              .select({
+                workOrderId: technicalRecords.workOrderId,
+                customerComplaint: technicalRecords.customerComplaint,
+                technicalDiagnosis: technicalRecords.technicalDiagnosis,
+                dtcCodes: technicalRecords.dtcCodes,
+              })
+              .from(technicalRecords)
+              .where(inArray(technicalRecords.workOrderId, allOrderIds)),
+          ])
+        : [[], []];
+
+    const plateByAsset = new Map(
+      linkedVehicles.map((v) => [
+        v.assetId,
+        {
+          plateDisplay: v.plateDisplay ?? 'SIN-PLACA',
+          plateNormalized: v.plateNormalized ?? '',
+        },
+      ])
+    );
 
     return NextResponse.json({
-      owner,
-      vehicles: linkedVehicles,
+      owner: {
+        ...owner,
+        email: owner.email ?? '',
+        idNumber: owner.idNumber ?? undefined,
+      },
+      vehicles: linkedVehicles.map((v) => {
+        const latestOrder = orderRows.find((o) => o.assetId === v.assetId);
+        const latestExpOdo = expenses.find(
+          (e) => e.assetId === v.assetId && typeof e.odometerReading === 'number'
+        )?.odometerReading;
+        const bestReading = Math.max(latestOrder?.usageReading ?? 0, latestExpOdo ?? 0);
+
+        return {
+          id: v.id,
+          assetId: v.assetId,
+          nickname: v.nickname ?? `${v.brand} ${v.model}`,
+          assetType: v.assetType,
+          plateDisplay: v.plateDisplay ?? 'SIN-PLACA',
+          plateNormalized: v.plateNormalized ?? '',
+          vin: v.vin ?? undefined,
+          brand: v.brand,
+          model: v.model,
+          year: v.year ?? 2022,
+          fuelType: v.fuelType ?? 'Gasolina',
+          color: v.color ?? 'Sin definir',
+          currentUsageReading: bestReading,
+          usageUnit: latestOrder?.usageUnit ?? 'KM',
+          nextServiceKm: latestOrder?.nextServiceKm ?? undefined,
+          nextServiceDate: latestOrder?.nextServiceDate ?? undefined,
+          rtvCalendarMonth: v.rtvCalendarMonth ?? null,
+          isActive: v.isActive,
+          allowWorkshopHistorySync: v.allowWorkshopHistorySync,
+          passportToken: v.passportToken,
+        };
+      }),
       expenses: expenses.map((e) => ({
-        ...e,
+        id: e.id,
+        assetId: e.assetId,
+        category: e.category,
         amount: Number(e.amount),
+        odometerReading: e.odometerReading ?? undefined,
+        expenseDate: e.expenseDate,
+        notes: e.notes ?? '',
+        receiptUrl: e.receiptUrl ?? undefined,
+        createdAt: e.createdAt.toISOString(),
       })),
-      documents,
-      alerts,
-      passportRecords: passportRows,
-      activeWorkshopOrders: orderRows.map((order) => ({
-        ...order,
-        lines: lines
-          .filter((l) => l.workOrderId === order.id)
+      documents: documents.map((d) => ({
+        id: d.id,
+        assetId: d.assetId,
+        docType: d.docType,
+        title: d.title,
+        fileUrl: d.fileUrl,
+        expiresOn: d.expiresOn ?? undefined,
+        createdAt: d.createdAt.toISOString(),
+      })),
+      alerts: alerts.map((a) => ({
+        id: a.id,
+        assetId: a.assetId,
+        alertType: a.alertType,
+        title: a.title,
+        dueDate: a.dueDate ?? undefined,
+        dueKm: a.dueKm ?? undefined,
+        isResolved: a.isResolved,
+        createdAt: a.createdAt.toISOString(),
+      })),
+      passportRecords: passportRows.map((p) => ({
+        id: p.id,
+        assetId: p.assetId,
+        plateNormalized: plateByAsset.get(p.assetId)?.plateNormalized ?? '',
+        date: p.createdAt.toISOString().slice(0, 10),
+        workshopName: p.workshopName,
+        workshopCity: p.workshopCity,
+        usageReading: p.usageReading ?? undefined,
+        usageUnit: p.usageUnit,
+        customerComplaint: p.customerComplaint ?? '',
+        technicalDiagnosis: p.technicalDiagnosis ?? '',
+        dtcCodes: p.dtcCodes,
+        installedParts: lines
+          .filter((l) => l.workOrderId === p.workOrderId && l.approvalState === 'APPROVED')
           .map((l) => ({
-            ...l,
-            quantity: Number(l.quantity),
-            unitPrice: Number(l.unitPrice),
+            description: l.description,
+            origin: (l.partOrigin as PartOrigin | null) ?? undefined,
+            warrantyMonths: l.warrantyMonths,
           })),
       })),
+      activeWorkshopOrders: orderRows.map((order) => {
+        const tech = techByOrder.find((t) => t.workOrderId === order.id);
+        return {
+          id: order.id,
+          orderNumber: order.orderNumber,
+          assetId: order.assetId,
+          plateDisplay: plateByAsset.get(order.assetId)?.plateDisplay ?? 'SIN-PLACA',
+          workshopName: order.workshopName,
+          workshopCity: order.workshopCity,
+          workshopWhatsapp: order.workshopWhatsapp,
+          status: order.status,
+          stageName: order.stageName ?? undefined,
+          usageReading: order.usageReading ?? undefined,
+          usageUnit: order.usageUnit,
+          clientShareToken: order.clientShareToken,
+          customerComplaint: tech?.customerComplaint ?? '',
+          technicalDiagnosis: tech?.technicalDiagnosis ?? '',
+          dtcCodes: tech?.dtcCodes ?? [],
+          lines: lines
+            .filter((l) => l.workOrderId === order.id)
+            .map((l) => ({
+              id: l.id,
+              lineType: l.lineType as 'LABOR' | 'PART' | 'SUBCONTRACT_RESALE',
+              description: l.description,
+              partOrigin: (l.partOrigin as PartOrigin | null) ?? undefined,
+              warrantyMonths: l.warrantyMonths,
+              quantity: Number(l.quantity),
+              unitPrice: Number(l.unitPrice),
+              approvalState: l.approvalState,
+              approvedAt: l.approvedAt?.toISOString(),
+            })),
+          updatedAt: order.updatedAt.toISOString(),
+        };
+      }),
     });
   } catch (error) {
     console.error('[GET /api/garage/overview]', error);
@@ -224,22 +341,19 @@ export async function GET(request: NextRequest) {
   }
 }
 
-/**
- * PATCH /api/garage/overview
- * Permite al propietario aprobar o rechazar una línea comercial (Capa 2A)
- * únicamente si el vehículo está vinculado activamente a su cuenta Garage.
- */
 export async function PATCH(request: NextRequest) {
   try {
+    const pilot = await ensurePilotSeedData();
     const body = (await request.json()) as {
       ownerId?: string;
       lineId?: string;
       approvalState?: 'APPROVED' | 'REJECTED';
     };
 
+    const ownerId =
+      body.ownerId && UUID_REGEX.test(body.ownerId) ? body.ownerId : pilot.ownerId;
+
     if (
-      !body.ownerId ||
-      !UUID_REGEX.test(body.ownerId) ||
       !body.lineId ||
       !UUID_REGEX.test(body.lineId) ||
       (body.approvalState !== 'APPROVED' && body.approvalState !== 'REJECTED')
@@ -250,6 +364,7 @@ export async function PATCH(request: NextRequest) {
     const [ownershipCheck] = await db
       .select({
         lineId: commercialLineItems.id,
+        workOrderId: commercialLineItems.workOrderId,
       })
       .from(commercialLineItems)
       .innerJoin(workOrders, eq(commercialLineItems.workOrderId, workOrders.id))
@@ -257,7 +372,7 @@ export async function PATCH(request: NextRequest) {
         ownerVehicles,
         and(
           eq(ownerVehicles.assetId, workOrders.assetId),
-          eq(ownerVehicles.ownerAccountId, body.ownerId),
+          eq(ownerVehicles.ownerAccountId, ownerId),
           eq(ownerVehicles.isActive, true)
         )
       )
@@ -283,6 +398,25 @@ export async function PATCH(request: NextRequest) {
         approvalState: commercialLineItems.approvalState,
         approvedAt: commercialLineItems.approvedAt,
       });
+
+    // Si ya no quedan líneas pendientes, pasar la orden a IN_PROGRESS automáticamente
+    const pendingRemaining = await db
+      .select({ id: commercialLineItems.id })
+      .from(commercialLineItems)
+      .where(
+        and(
+          eq(commercialLineItems.workOrderId, ownershipCheck.workOrderId),
+          eq(commercialLineItems.approvalState, 'PENDING')
+        )
+      )
+      .limit(1);
+
+    if (pendingRemaining.length === 0) {
+      await db
+        .update(workOrders)
+        .set({ status: 'IN_PROGRESS', updatedAt: new Date() })
+        .where(eq(workOrders.id, ownershipCheck.workOrderId));
+    }
 
     return NextResponse.json({ line: updated });
   } catch (error) {
