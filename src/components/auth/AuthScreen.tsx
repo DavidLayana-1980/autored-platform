@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Building2, Car, Lock, ShieldCheck, UserPlus, Wrench } from 'lucide-react';
 
@@ -10,7 +10,6 @@ type AccountType = 'WORKSHOP' | 'GARAGE';
 export const AuthScreen: React.FC = () => {
   const router = useRouter();
   const searchParams = useSearchParams();
-
   const nextParam = searchParams.get('next');
   const inviteParam = searchParams.get('invite');
   const invitedName = searchParams.get('name') ?? '';
@@ -19,8 +18,6 @@ export const AuthScreen: React.FC = () => {
   const [accountType, setAccountType] = useState<AccountType>(
     nextParam?.startsWith('/garage') ? 'GARAGE' : 'WORKSHOP'
   );
-  const [hasAnyWorkshopUser, setHasAnyWorkshopUser] = useState<boolean | null>(null);
-  const [hasAnyGarageUser, setHasAnyGarageUser] = useState<boolean | null>(null);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -29,49 +26,8 @@ export const AuthScreen: React.FC = () => {
   const [city, setCity] = useState('Quito');
   const [workshopName, setWorkshopName] = useState(invitedName);
   const [ruc, setRuc] = useState('');
-  const [claimPilotWorkspace, setClaimPilotWorkspace] = useState(false);
-
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const checkStatus = async () => {
-      try {
-        const res = await fetch('/api/auth/me', { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          authenticated?: boolean;
-          user?: { role?: string } | null;
-          hasAnyWorkshopUser?: boolean;
-          hasAnyGarageUser?: boolean;
-        };
-        if (cancelled) return;
-        setHasAnyWorkshopUser(Boolean(data.hasAnyWorkshopUser));
-        setHasAnyGarageUser(Boolean(data.hasAnyGarageUser));
-
-        // Si es primera instalación sin cuentas creadas aún, abre directo en registro inicial
-        if (!data.authenticated) {
-          if (accountType === 'WORKSHOP' && !data.hasAnyWorkshopUser) {
-            setMode('REGISTER');
-          } else if (accountType === 'GARAGE' && !data.hasAnyGarageUser) {
-            setMode('REGISTER');
-          }
-        }
-      } catch {
-        // Ignorar si no hay respuesta
-      }
-    };
-    void checkStatus();
-    return () => {
-      cancelled = true;
-    };
-  }, [accountType]);
-
-  const showPilotOption =
-    mode === 'REGISTER' &&
-    ((accountType === 'WORKSHOP' && hasAnyWorkshopUser === false) ||
-      (accountType === 'GARAGE' && hasAnyGarageUser === false));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,7 +48,7 @@ export const AuthScreen: React.FC = () => {
               city,
               workshopName: accountType === 'WORKSHOP' ? workshopName : undefined,
               ruc: accountType === 'WORKSHOP' ? ruc : undefined,
-              claimPilotWorkspace: showPilotOption ? claimPilotWorkspace : false,
+              claimPilotWorkspace: false,
             };
 
       const res = await fetch(endpoint, {
@@ -112,7 +68,10 @@ export const AuthScreen: React.FC = () => {
 
       const defaultTarget = data.user.role === 'GARAGE_OWNER' ? '/garage' : '/';
       const safeNext =
-        nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
+        nextParam &&
+        nextParam.startsWith('/') &&
+        !nextParam.startsWith('//') &&
+        !nextParam.startsWith('/\\')
           ? nextParam
           : defaultTarget;
 
@@ -228,9 +187,10 @@ export const AuthScreen: React.FC = () => {
               <input
                 type="text"
                 required
+                maxLength={120}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Ej. David Layana"
+                placeholder="Ej. Nombre y apellido"
                 className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
               />
             </div>
@@ -244,6 +204,7 @@ export const AuthScreen: React.FC = () => {
               type="email"
               required
               autoComplete="email"
+              maxLength={180}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="correo@ejemplo.ec"
@@ -259,6 +220,7 @@ export const AuthScreen: React.FC = () => {
               type="password"
               required
               minLength={mode === 'REGISTER' ? 8 : 1}
+              maxLength={128}
               autoComplete={mode === 'LOGIN' ? 'current-password' : 'new-password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -276,6 +238,7 @@ export const AuthScreen: React.FC = () => {
                   </label>
                   <input
                     type="tel"
+                    maxLength={20}
                     value={whatsappPhone}
                     onChange={(e) => setWhatsappPhone(e.target.value)}
                     placeholder="0991234567"
@@ -286,6 +249,7 @@ export const AuthScreen: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Ciudad</label>
                   <input
                     type="text"
+                    maxLength={80}
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
                     placeholder="Quito"
@@ -294,7 +258,7 @@ export const AuthScreen: React.FC = () => {
                 </div>
               </div>
 
-              {accountType === 'WORKSHOP' && !(showPilotOption && claimPilotWorkspace) && (
+              {accountType === 'WORKSHOP' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -302,9 +266,10 @@ export const AuthScreen: React.FC = () => {
                     </label>
                     <input
                       type="text"
+                      maxLength={120}
                       value={workshopName}
                       onChange={(e) => setWorkshopName(e.target.value)}
-                      placeholder="Ej. TecniMotor Norte"
+                      placeholder="Ej. Nombre comercial de tu taller"
                       className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
                     />
                   </div>
@@ -323,30 +288,13 @@ export const AuthScreen: React.FC = () => {
                   </div>
                 </div>
               )}
-
-              {showPilotOption && (
-                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-blue-50/70 border border-blue-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={claimPilotWorkspace}
-                    onChange={(e) => setClaimPilotWorkspace(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 accent-blue-700"
-                  />
-                  <span className="text-xs text-slate-700">
-                    <strong className="text-slate-950">Vincular datos iniciales del piloto:</strong>{' '}
-                    {accountType === 'WORKSHOP'
-                      ? 'conectar esta cuenta como Dueño de TecniMotor Pichincha y sus órdenes de prueba.'
-                      : 'conectar esta cuenta con los 3 vehículos de prueba (PBQ-4821, GTR-9154, IX-482N).'}
-                  </span>
-                </label>
-              )}
             </>
           )}
 
           <button
             type="submit"
             disabled={submitting}
-            className="w-full min-h-[46px] rounded-xl bg-slate-950 text-white text-sm font-semibold hover:bg-slate-800 flex items-center justify-center gap-2"
+            className="w-full min-h-[46px] rounded-xl bg-slate-950 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-60 flex items-center justify-center gap-2"
           >
             {accountType === 'WORKSHOP' && mode === 'REGISTER' ? (
               <Building2 className="w-4 h-4" />

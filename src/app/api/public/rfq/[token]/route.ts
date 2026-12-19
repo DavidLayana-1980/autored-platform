@@ -7,12 +7,21 @@ import {
   partsQuoteRequests,
   workOrders,
 } from '@/db/schema';
+import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
 const VALID_QUALITIES = new Set(['OEM_ORIGINAL', 'AFTERMARKET_AAA', 'USED_VERIFIED'] as const);
 type PartQuality = 'OEM_ORIGINAL' | 'AFTERMARKET_AAA' | 'USED_VERIFIED';
+
+const RFQ_WINDOW_MS = 15 * 60 * 1000;
+const MAX_OFFERS_PER_TOKEN_IP = 10;
+const MAX_OFFERS_PER_IP = 30;
+
+function formatRetryMinutes(seconds: number): string {
+  const mins = Math.max(1, Math.ceil(seconds / 60));
+  return mins === 1 ? '1 minuto' : `${mins} minutos`;
+}
 
 /**
  * Enlace público RFQ para almacenes de repuestos (sin login).
@@ -78,6 +87,37 @@ export async function POST(
       return NextResponse.json({ error: 'Solicitud inválida.' }, { status: 404 });
     }
 
+    const clientIp = getClientIp(request);
+    const ipLimit = checkRateLimit(`rfq:ip:${clientIp}`, MAX_OFFERS_PER_IP, RFQ_WINDOW_MS);
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Has enviado demasiadas cotizaciones seguidas. Intenta nuevamente en ${formatRetryMinutes(ipLimit.retryAfterSeconds)}.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(ipLimit.retryAfterSeconds) },
+        }
+      );
+    }
+
+    const tokenLimit = checkRateLimit(
+      `rfq:token:${clientIp}:${token}`,
+      MAX_OFFERS_PER_TOKEN_IP,
+      RFQ_WINDOW_MS
+    );
+    if (!tokenLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Demasiados envíos para esta cotización. Intenta nuevamente en ${formatRetryMinutes(tokenLimit.retryAfterSeconds)}.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(tokenLimit.retryAfterSeconds) },
+        }
+      );
+    }
+
     const [rfq] = await db
       .select()
       .from(partsQuoteRequests)
@@ -95,50 +135,76 @@ export async function POST(
       );
     }
 
-    const body = (await request.json()) as {
-      supplierName?: string;
-      supplierCity?: string;
-      supplierWhatsapp?: string;
-      brandOffered?: string;
-      quality?: PartQuality;
-      unitCost?: number;
-      deliveryHours?: number;
-      warrantyMonths?: number;
-      inStock?: boolean;
-      notes?: string;
+    const body = (await request.json().catch(() => ({}))) as {
+      supplierName?: unknown;
+      supplierCity?: unknown;
+      supplierWhatsapp?: unknown;
+      brandOffered?: unknown;
+      quality?: unknown;
+      unitCost?: unknown;
+      deliveryHours?: unknown;
+      warrantyMonths?: unknown;
+      inStock?: unknown;
+      notes?: unknown;
     };
+
+    const supplierName =
+      typeof body.supplierName === 'string' ? body.supplierName.trim().slice(0, 140) : '';
+    const supplierCity =
+      typeof body.supplierCity === 'string' && body.supplierCity.trim()
+        ? body.supplierCity.trim().slice(0, 80)
+        : 'Quito';
+    const supplierWhatsapp =
+      typeof body.supplierWhatsapp === 'string'
+        ? body.supplierWhatsapp.replace(/\D/g, '').slice(0, 15)
+        : '';
+    const brandOffered =
+      typeof body.brandOffered === 'string' ? body.brandOffered.trim().slice(0, 120) : '';
+    const notes =
+      typeof body.notes === 'string' && body.notes.trim()
+        ? body.notes.trim().slice(0, 600)
+        : null;
 
     const unitCost = Number(body.unitCost);
     if (
-      !body.supplierName?.trim() ||
-      !body.supplierWhatsapp?.trim() ||
-      !body.brandOffered?.trim() ||
+      !supplierName ||
+      supplierWhatsapp.length < 7 ||
+      !brandOffered ||
       !Number.isFinite(unitCost) ||
-      unitCost <= 0
+      unitCost <= 0 ||
+      unitCost > 999999
     ) {
       return NextResponse.json(
-        { error: 'Almacén, WhatsApp, marca ofrecida y precio taller válido son obligatorios.' },
+        {
+          error:
+            'Almacén, WhatsApp válido (mín. 7 dígitos), marca ofrecida y precio taller válido son obligatorios.',
+        },
         { status: 400 }
       );
     }
 
-    const quality: PartQuality =
-      body.quality && VALID_QUALITIES.has(body.quality) ? body.quality : 'AFTERMARKET_AAA';
+    const rawQuality = typeof body.quality === 'string' ? body.quality : '';
+    const quality: PartQuality = VALID_QUALITIES.has(rawQuality as PartQuality)
+      ? (rawQuality as PartQuality)
+      : 'AFTERMARKET_AAA';
+
+    const deliveryHours = Math.min(720, Math.max(1, Math.round(Number(body.deliveryHours) || 2)));
+    const warrantyMonths = Math.min(120, Math.max(0, Math.round(Number(body.warrantyMonths) || 6)));
 
     const [created] = await db
       .insert(partsQuoteOffers)
       .values({
         requestId: rfq.id,
-        supplierName: body.supplierName.trim(),
-        supplierCity: body.supplierCity?.trim() || 'Quito',
-        supplierWhatsapp: body.supplierWhatsapp.replace(/\D/g, ''),
-        brandOffered: body.brandOffered.trim(),
+        supplierName,
+        supplierCity,
+        supplierWhatsapp,
+        brandOffered,
         quality,
         unitCost: unitCost.toFixed(2),
-        deliveryHours: Math.max(1, Math.round(Number(body.deliveryHours) || 2)),
-        warrantyMonths: Math.max(0, Math.round(Number(body.warrantyMonths) || 6)),
+        deliveryHours,
+        warrantyMonths,
         inStock: body.inStock !== false,
-        notes: body.notes?.trim() || null,
+        notes,
       })
       .returning();
 
