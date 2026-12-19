@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  AlertCircle,
   Building2,
+  CheckCircle2,
   ChevronRight,
   ClipboardList,
   CloudOff,
@@ -17,6 +19,7 @@ import {
   Search,
   Sliders,
   Users,
+  X,
 } from 'lucide-react';
 import { AccountingBillingView } from '@/components/AccountingBillingView';
 import { TeamRolesModal, type WorkshopRole } from '@/components/auth/TeamRolesModal';
@@ -33,20 +36,9 @@ import { VerifiedDirectoryView } from '@/components/VerifiedDirectoryView';
 import { WorkOrderDetail } from '@/components/WorkOrderDetail';
 import { ORDER_STATUS_LABELS, WORKSHOP_PRESETS } from '@/data/presets';
 import {
-  INITIAL_BILLING_DOCS,
-  INITIAL_FLEETS,
-  INITIAL_INSURANCE_CLAIMS,
-  INITIAL_INVENTORY,
-  INITIAL_MOVEMENTS,
-  INITIAL_PARTS_RFQS,
   InventoryItemWithWarehouse,
   VERIFIED_DIRECTORY_WORKSHOPS,
 } from '@/data/seedExtended';
-import {
-  HISTORICAL_PASSPORT_ENTRIES,
-  INITIAL_ORDERS,
-  INITIAL_PRIVATE_LIBRARY,
-} from '@/data/seedOrders';
 import {
   awardRfqOfferInDb,
   createBillingDocInDb,
@@ -57,12 +49,16 @@ import {
   fetchBillingDocsFromDb,
   fetchInventoryFromDb,
   fetchOrdersFromDb,
+  fetchOrganizationProfileFromDb,
   fetchRfqsFromDb,
+  getErrorMessage,
+  isUnauthorizedError,
   isValidUuid,
   registerInventoryPurchaseInDb,
   submitPartnerSubOrderInDb,
   submitRfqOfferInDb,
   syncOrderDiffToDb,
+  updateOrganizationProfileInDb,
 } from '@/lib/workshopApi';
 import {
   ApprovalState,
@@ -104,10 +100,31 @@ interface WorkshopSessionUser {
   organizationId: string | null;
 }
 
+interface ToastState {
+  type: 'error' | 'success' | 'info';
+  message: string;
+}
+
 const ROLE_LABELS: Record<WorkshopRole, string> = {
   WORKSHOP_OWNER: 'Dueño',
   WORKSHOP_ADVISOR: 'Asesor',
   WORKSHOP_TECHNICIAN: 'Técnico',
+};
+
+const BLANK_WORKSHOP_PROFILE: WorkshopProfile = {
+  ...WORKSHOP_PRESETS.DIAGNOSTIC,
+  id: '',
+  tradeName: '',
+  city: 'Quito',
+  whatsappPhone: '',
+  ruc: '',
+};
+
+const BLANK_FISCAL_SETTINGS: FiscalProfileSettings = {
+  legalName: '',
+  taxRegime: 'RIMPE_EMPRENDEDOR',
+  sriEnabled: true,
+  isPublicListed: true,
 };
 
 export function AutoRedApp() {
@@ -116,26 +133,22 @@ export function AutoRedApp() {
   const [authChecking, setAuthChecking] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
   const [showTeamModal, setShowTeamModal] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [dbOrgId, setDbOrgId] = useState<string | null>(null);
-  const [profile, setProfile] = useState<WorkshopProfile>(WORKSHOP_PRESETS.DIAGNOSTIC);
-  const [fiscalSettings, setFiscalSettings] = useState<FiscalProfileSettings>({
-    legalName: 'TecniAuto Pichincha S.A.S.',
-    taxRegime: 'RIMPE_EMPRENDEDOR',
-    sriEnabled: true,
-    isPublicListed: true,
-  });
+  const [profile, setProfile] = useState<WorkshopProfile>(BLANK_WORKSHOP_PROFILE);
+  const [fiscalSettings, setFiscalSettings] =
+    useState<FiscalProfileSettings>(BLANK_FISCAL_SETTINGS);
 
-  const [orders, setOrders] = useState<WorkOrder[]>(INITIAL_ORDERS);
-  const [inventoryItems, setInventoryItems] =
-    useState<InventoryItemWithWarehouse[]>(INITIAL_INVENTORY);
-  const [movements, setMovements] = useState<InventoryMovement[]>(INITIAL_MOVEMENTS);
-  const [billingDocs, setBillingDocs] = useState<BillingDocumentRecord[]>(INITIAL_BILLING_DOCS);
-  const [fleets, setFleets] = useState<FleetAccount[]>(INITIAL_FLEETS);
-  const [partsRfqs, setPartsRfqs] = useState<PartsQuoteRequest[]>(INITIAL_PARTS_RFQS);
-  const [insuranceClaims, setInsuranceClaims] =
-    useState<InsuranceClaim[]>(INITIAL_INSURANCE_CLAIMS);
-  const [libraryDocs, setLibraryDocs] = useState<PrivateLibraryDoc[]>(INITIAL_PRIVATE_LIBRARY);
+  const [orders, setOrders] = useState<WorkOrder[]>([]);
+  const [inventoryItems, setInventoryItems] = useState<InventoryItemWithWarehouse[]>([]);
+  const [movements, setMovements] = useState<InventoryMovement[]>([]);
+  const [billingDocs, setBillingDocs] = useState<BillingDocumentRecord[]>([]);
+  const [fleets, setFleets] = useState<FleetAccount[]>([]);
+  const [partsRfqs, setPartsRfqs] = useState<PartsQuoteRequest[]>([]);
+  const [insuranceClaims, setInsuranceClaims] = useState<InsuranceClaim[]>([]);
+  const [libraryDocs, setLibraryDocs] = useState<PrivateLibraryDoc[]>([]);
   const hydratedRef = useRef(false);
 
   const [route, setRoute] = useState<ActiveRoute>({ type: 'SECTION', section: 'ORDERS' });
@@ -147,7 +160,37 @@ export function AutoRedApp() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
 
-  // Verificación de sesión + carga inicial desde PostgreSQL
+  const showToast = useCallback((type: ToastState['type'], message: string) => {
+    setToast({ type, message });
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 5000);
+  }, []);
+
+  const handleApiError = useCallback(
+    (err: unknown, fallbackMessage: string) => {
+      if (isUnauthorizedError(err)) {
+        showToast('error', 'Tu sesión expiró. Redirigiendo al inicio de sesión...');
+        router.replace('/login');
+        return;
+      }
+      showToast('error', getErrorMessage(err, fallbackMessage));
+    },
+    [router, showToast]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Verificación de sesión + hidratación real desde PostgreSQL (sin parpadeo de datos semilla)
   useEffect(() => {
     let cancelled = false;
 
@@ -192,26 +235,23 @@ export function AutoRedApp() {
 
         const storageKey = `${STORAGE_KEY_PREFIX}_${confirmedUser.organizationId ?? confirmedUser.id}`;
 
+        // Cargar solo módulos auxiliares locales (flotas, siniestros, biblioteca privada)
         try {
           const raw = localStorage.getItem(storageKey);
           if (raw && !cancelled) {
             const parsed = JSON.parse(raw);
-            if (parsed.profile) setProfile(parsed.profile);
-            if (parsed.fiscalSettings) setFiscalSettings(parsed.fiscalSettings);
-            if (Array.isArray(parsed.billingDocs)) setBillingDocs(parsed.billingDocs);
-            if (parsed.fleets) setFleets(parsed.fleets);
-            if (parsed.insuranceClaims) setInsuranceClaims(parsed.insuranceClaims);
-            if (parsed.libraryDocs) setLibraryDocs(parsed.libraryDocs);
+            if (Array.isArray(parsed.fleets)) setFleets(parsed.fleets);
+            if (Array.isArray(parsed.insuranceClaims)) setInsuranceClaims(parsed.insuranceClaims);
+            if (Array.isArray(parsed.libraryDocs)) setLibraryDocs(parsed.libraryDocs);
           }
         } catch {
-          // Ignorar si no existe caché local válida
+          // Ignorar caché local corrupta
         }
-
-        setAuthChecking(false);
 
         try {
           const isTech = confirmedUser.role === 'WORKSHOP_TECHNICIAN';
-          const [ordersRes, inventoryRes, rfqRes, billingRes] = await Promise.all([
+          const [orgRes, ordersRes, inventoryRes, rfqRes, billingRes] = await Promise.all([
+            fetchOrganizationProfileFromDb(),
             fetchOrdersFromDb(),
             fetchInventoryFromDb(),
             isTech ? Promise.resolve(null) : fetchRfqsFromDb(),
@@ -220,7 +260,15 @@ export function AutoRedApp() {
 
           if (cancelled) return;
 
+          if (orgRes?.profile) {
+            setProfile(orgRes.profile);
+          }
+          if (orgRes?.fiscalSettings) {
+            setFiscalSettings(orgRes.fiscalSettings);
+          }
+
           const resolvedOrgId =
+            orgRes?.organization?.id ||
             ordersRes.organizationId ||
             inventoryRes.organizationId ||
             rfqRes?.organizationId ||
@@ -246,11 +294,19 @@ export function AutoRedApp() {
           if (billingRes && Array.isArray(billingRes.documents)) {
             setBillingDocs(billingRes.documents);
           }
-        } catch {
+        } catch (err) {
+          if (cancelled) return;
+          if (isUnauthorizedError(err)) {
+            router.replace('/login');
+            return;
+          }
+          // Respaldo offline desde caché del mismo taller si no hay conexión
           try {
             const raw = localStorage.getItem(storageKey);
-            if (raw && !cancelled) {
+            if (raw) {
               const parsed = JSON.parse(raw);
+              if (parsed.profile) setProfile(parsed.profile);
+              if (parsed.fiscalSettings) setFiscalSettings(parsed.fiscalSettings);
               if (Array.isArray(parsed.orders)) setOrders(parsed.orders);
               if (Array.isArray(parsed.inventoryItems)) setInventoryItems(parsed.inventoryItems);
               if (Array.isArray(parsed.movements)) setMovements(parsed.movements);
@@ -258,11 +314,16 @@ export function AutoRedApp() {
               if (Array.isArray(parsed.billingDocs)) setBillingDocs(parsed.billingDocs);
             }
           } catch {
-            // Mantener semillas iniciales
+            // Mantener estado vacío
           }
+          showToast(
+            'error',
+            'No se pudo conectar con la nube. Trabajando con copia local temporal.'
+          );
         } finally {
           if (!cancelled) {
             hydratedRef.current = true;
+            setAuthChecking(false);
           }
         }
       } catch {
@@ -277,7 +338,7 @@ export function AutoRedApp() {
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, [router, showToast]);
 
   useEffect(() => {
     if (!hydratedRef.current || !sessionUser) return;
@@ -329,11 +390,32 @@ export function AutoRedApp() {
     }
   };
 
+  const handleApplyOrganizationProfile = async (
+    nextProfile: WorkshopProfile,
+    nextFiscal: FiscalProfileSettings
+  ) => {
+    if (!isOwner) return;
+    if (offlineMode) {
+      setProfile(nextProfile);
+      setFiscalSettings(nextFiscal);
+      setSelectedStage('ALL');
+      showToast('info', 'Perfil actualizado en modo offline. Sincroniza cuando vuelva la señal.');
+      return;
+    }
+
+    const updated = await updateOrganizationProfileInDb(nextProfile, nextFiscal);
+    setProfile(updated.profile);
+    setFiscalSettings(updated.fiscalSettings);
+    setSelectedStage('ALL');
+    showToast('success', 'Perfil del taller y datos SRI guardados en la nube.');
+  };
+
   const pendingSyncCount = useMemo(() => orders.filter((o) => !o.synced).length, [orders]);
 
   const handleSyncOfflineQueue = async () => {
     setOfflineMode(false);
     const unsynced = orders.filter((o) => !o.synced);
+    let failedCount = 0;
 
     for (const pendingOrder of unsynced) {
       try {
@@ -344,18 +426,25 @@ export function AutoRedApp() {
         } else {
           await syncOrderDiffToDb(pendingOrder, pendingOrder);
         }
-      } catch {
-        // Mantener pendiente si falla alguna orden puntual
+      } catch (err) {
+        failedCount += 1;
+        if (isUnauthorizedError(err)) {
+          handleApiError(err, 'Sesión expirada.');
+          return;
+        }
       }
     }
 
     try {
-      const [ordersRes, inventoryRes, rfqRes, billingRes] = await Promise.all([
+      const [orgRes, ordersRes, inventoryRes, rfqRes, billingRes] = await Promise.all([
+        fetchOrganizationProfileFromDb(),
         fetchOrdersFromDb(dbOrgId ?? undefined),
         fetchInventoryFromDb(dbOrgId ?? undefined),
         isTechnician ? Promise.resolve(null) : fetchRfqsFromDb(dbOrgId ?? undefined),
         isTechnician ? Promise.resolve(null) : fetchBillingDocsFromDb(),
       ]);
+      if (orgRes?.profile) setProfile(orgRes.profile);
+      if (orgRes?.fiscalSettings) setFiscalSettings(orgRes.fiscalSettings);
       setOrders(ordersRes.orders);
       setInventoryItems(inventoryRes.items);
       setMovements(inventoryRes.movements);
@@ -365,8 +454,16 @@ export function AutoRedApp() {
       if (billingRes) {
         setBillingDocs(billingRes.documents);
       }
-    } catch {
-      setOrders((prev) => prev.map((o) => ({ ...o, synced: true })));
+      if (failedCount > 0) {
+        showToast(
+          'error',
+          `Se sincronizó parcialmente (${failedCount} orden(es) no pudieron enviarse).`
+        );
+      } else {
+        showToast('success', 'Datos sincronizados correctamente con la nube.');
+      }
+    } catch (err) {
+      handleApiError(err, 'No se pudo completar la sincronización con la nube.');
     }
   };
 
@@ -382,7 +479,10 @@ export function AutoRedApp() {
     setOrders((prev) => [optimisticOrder, ...prev]);
     setRoute({ type: 'ORDER_DETAIL', orderId: tempId });
 
-    if (offlineMode) return;
+    if (offlineMode) {
+      showToast('info', 'Orden guardada en cola offline. Presiona "Sincronizar" al volver la señal.');
+      return;
+    }
 
     void createOrderInDb(optimisticOrder, dbOrgId ?? undefined)
       .then((persisted) => {
@@ -394,10 +494,15 @@ export function AutoRedApp() {
             ? { type: 'ORDER_DETAIL', orderId: persisted.id }
             : currentRoute
         );
+        showToast('success', `Orden ${persisted.orderNumber} guardada en la nube.`);
       })
-      .catch(() => {
+      .catch((err) => {
         setOrders((prev) =>
           prev.map((o) => (o.id === tempId ? { ...o, synced: false } : o))
+        );
+        handleApiError(
+          err,
+          'No se pudo guardar la orden en la nube. Quedó marcada pendiente de sincronización.'
         );
       });
   };
@@ -418,10 +523,11 @@ export function AutoRedApp() {
           );
         }
       })
-      .catch(() => {
+      .catch((err) => {
         setOrders((prev) =>
-          prev.map((o) => (o.id === updated.id ? { ...o, synced: false } : o))
+          prev.map((o) => (o.id === updated.id ? { ...previousOrder, synced: false } : o))
         );
+        handleApiError(err, 'No se pudo guardar el cambio en la orden.');
       });
   };
 
@@ -506,10 +612,11 @@ export function AutoRedApp() {
         setInventoryItems(invRes.items);
         setMovements(invRes.movements);
       })
-      .catch(() => {
+      .catch((err) => {
         setOrders((prev) =>
-          prev.map((o) => (o.id === targetOrder.id ? { ...o, synced: false } : o))
+          prev.map((o) => (o.id === targetOrder.id ? { ...targetOrder, synced: false } : o))
         );
+        handleApiError(err, 'No se pudo descontar el repuesto de bodega en el servidor.');
       });
   };
 
@@ -526,9 +633,11 @@ export function AutoRedApp() {
         setInventoryItems((prev) =>
           prev.map((inv) => (inv.id === tempId ? persisted : inv))
         );
+        showToast('success', `Ítem ${persisted.sku} agregado al inventario.`);
       })
-      .catch(() => {
-        // Mantener registro local si falla la red
+      .catch((err) => {
+        setInventoryItems((prev) => prev.filter((inv) => inv.id !== tempId));
+        handleApiError(err, 'No se pudo guardar el ítem en el inventario.');
       });
   };
 
@@ -589,9 +698,10 @@ export function AutoRedApp() {
         const invRes = await fetchInventoryFromDb(dbOrgId ?? undefined);
         setInventoryItems(invRes.items);
         setMovements(invRes.movements);
+        showToast('success', 'Ingreso a bodega registrado en Kardex.');
       })
-      .catch(() => {
-        // Mantener estado optimista si falla la red
+      .catch((err) => {
+        handleApiError(err, 'No se pudo registrar el ingreso en el servidor.');
       });
   };
 
@@ -607,9 +717,11 @@ export function AutoRedApp() {
       .then((persisted) => {
         if (!persisted) return;
         setPartsRfqs((prev) => prev.map((r) => (r.id === tempId ? persisted : r)));
+        showToast('success', 'Solicitud de cotización creada y lista para enviar por WhatsApp.');
       })
-      .catch(() => {
-        // Mantener estado local si falla la red
+      .catch((err) => {
+        setPartsRfqs((prev) => prev.filter((r) => r.id !== tempId));
+        handleApiError(err, 'No se pudo guardar la solicitud de cotización.');
       });
   };
 
@@ -640,8 +752,8 @@ export function AutoRedApp() {
           )
         );
       })
-      .catch(() => {
-        // Mantener oferta local si falla la red
+      .catch((err) => {
+        handleApiError(err, 'No se pudo guardar la oferta del almacén.');
       });
   };
 
@@ -650,8 +762,8 @@ export function AutoRedApp() {
     try {
       const rfqRes = await fetchRfqsFromDb(dbOrgId ?? undefined);
       setPartsRfqs(rfqRes.requests);
-    } catch {
-      // Mantener lista actual si no hay conexión
+    } catch (err) {
+      handleApiError(err, 'No se pudieron actualizar las cotizaciones.');
     }
   };
 
@@ -675,9 +787,11 @@ export function AutoRedApp() {
         setBillingDocs((prev) =>
           prev.map((item) => (item.id === tempId ? persisted : item))
         );
+        showToast('success', `Comprobante ${persisted.sequenceNumber} guardado en la nube.`);
       })
-      .catch(() => {
-        // Mantener comprobante local si falla la red
+      .catch((err) => {
+        setBillingDocs((prev) => prev.filter((item) => item.id !== tempId));
+        handleApiError(err, 'No se pudo emitir el comprobante en el servidor.');
       });
   };
 
@@ -698,8 +812,8 @@ export function AutoRedApp() {
     );
 
     if (!offlineMode) {
-      void awardRfqOfferInDb(requestId, offer.id, dbOrgId ?? undefined).catch(() => {
-        // Mantener adjudicación local si falla la red
+      void awardRfqOfferInDb(requestId, offer.id, dbOrgId ?? undefined).catch((err) => {
+        handleApiError(err, 'No se pudo registrar la adjudicación en el servidor.');
       });
     }
 
@@ -802,8 +916,8 @@ export function AutoRedApp() {
 
     if (offlineMode || !targetOrder?.clientShareToken) return;
 
-    void decideClientLineInDb(targetOrder.clientShareToken, lineId, state).catch(() => {
-      // Mantener decisión local si no hay conexión
+    void decideClientLineInDb(targetOrder.clientShareToken, lineId, state).catch((err) => {
+      handleApiError(err, 'No se pudo guardar la decisión del cliente.');
     });
   };
 
@@ -822,8 +936,8 @@ export function AutoRedApp() {
 
     if (offlineMode || !updatedSub.guestToken) return;
 
-    void submitPartnerSubOrderInDb(updatedSub.guestToken, updatedSub).catch(() => {
-      // Mantener actualización local si no hay conexión
+    void submitPartnerSubOrderInDb(updatedSub.guestToken, updatedSub).catch((err) => {
+      handleApiError(err, 'No se pudo guardar la actualización de la suborden.');
     });
   };
 
@@ -896,7 +1010,7 @@ export function AutoRedApp() {
             AR
           </div>
           <p className="text-sm font-semibold text-slate-800">
-            Verificando sesión de AutoRed Talleres...
+            Cargando tu espacio de AutoRed Talleres...
           </p>
         </div>
       </div>
@@ -960,8 +1074,46 @@ export function AutoRedApp() {
       ? route.section
       : 'ORDERS';
 
+  const displayTradeName = profile.tradeName || 'Mi Taller';
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 md:bottom-6 right-4 left-4 md:left-auto md:max-w-md z-50"
+        >
+          <div
+            className={`px-4 py-3 rounded-xl border shadow-lg flex items-start gap-2.5 text-xs font-semibold ${
+              toast.type === 'error'
+                ? 'bg-red-50 border-red-200 text-red-900'
+                : toast.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            {toast.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
+            ) : (
+              <AlertCircle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  toast.type === 'error' ? 'text-red-700' : 'text-amber-700'
+                }`}
+              />
+            )}
+            <span className="flex-1 leading-relaxed">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Cerrar aviso"
+              className="p-0.5 rounded hover:bg-black/5"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {!isExternalShareView && (
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
@@ -1058,7 +1210,7 @@ export function AutoRedApp() {
           <VehiclePassportView
             order={activeOrder}
             profile={profile}
-            historyEntries={HISTORICAL_PASSPORT_ENTRIES}
+            historyEntries={[]}
             onBack={() => setRoute({ type: 'ORDER_DETAIL', orderId: activeOrder.id })}
           />
         )}
@@ -1099,7 +1251,8 @@ export function AutoRedApp() {
             <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
               <div>
                 <p className="text-xs text-slate-500">
-                  {profile.tradeName} · {profile.city} · RUC {profile.ruc} ·{' '}
+                  {displayTradeName} · {profile.city || 'Ecuador'}
+                  {profile.ruc ? ` · RUC ${profile.ruc}` : ''} ·{' '}
                   <strong className="text-slate-700">
                     {sessionUser.fullName} ({ROLE_LABELS[sessionUser.role]})
                   </strong>
@@ -1248,66 +1401,97 @@ export function AutoRedApp() {
             )}
 
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
-              {filteredOrders.map((order) => {
-                const total = order.commercialLines
-                  .filter((l) => l.approvalState !== 'REJECTED')
-                  .reduce((s, l) => s + l.quantity * l.unitPrice, 0);
-                const paid = order.payments.reduce((s, p) => s + p.amount, 0);
-                const hasClaim = insuranceClaims.some((c) => c.workOrderId === order.id);
+              {filteredOrders.length === 0 ? (
+                <div className="px-6 py-12 text-center space-y-3">
+                  <p className="text-base font-bold text-slate-900">
+                    {orders.length === 0
+                      ? `Bienvenido a ${displayTradeName}`
+                      : 'No hay órdenes que coincidan con tu búsqueda'}
+                  </p>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    {orders.length === 0
+                      ? 'Tu taller está limpio y conectado a la nube. Registra el primer vehículo o pieza en mesón para empezar a operar.'
+                      : 'Prueba limpiando el buscador o cambiando el filtro de estado.'}
+                  </p>
+                  {orders.length === 0 && !isTechnician && (
+                    <button
+                      type="button"
+                      onClick={() => setShowReception(true)}
+                      className="min-h-[44px] px-5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 inline-flex items-center gap-2"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Crear primera recepción
+                    </button>
+                  )}
+                </div>
+              ) : (
+                filteredOrders.map((order) => {
+                  const total = order.commercialLines
+                    .filter((l) => l.approvalState !== 'REJECTED')
+                    .reduce((s, l) => s + l.quantity * l.unitPrice, 0);
+                  const paid = order.payments.reduce((s, p) => s + p.amount, 0);
+                  const hasClaim = insuranceClaims.some((c) => c.workOrderId === order.id);
 
-                return (
-                  <button
-                    key={order.id}
-                    type="button"
-                    onClick={() => setRoute({ type: 'ORDER_DETAIL', orderId: order.id })}
-                    className="w-full text-left px-4 sm:px-5 py-4 hover:bg-slate-50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span className="font-mono font-semibold text-slate-900">
-                          {order.asset.assetType === 'STANDALONE_PART'
-                            ? 'MESÓN'
-                            : order.asset.plateDisplay}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{order.orderNumber}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {order.stageName ? order.stageName : ORDER_STATUS_LABELS[order.status]}
-                        </span>
-                        {hasClaim && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-blue-700 font-semibold">Aseguradora</span>
-                          </>
-                        )}
-                      </div>
-                      <p className="text-base font-bold text-slate-950 truncate">
-                        {order.asset.assetType === 'STANDALONE_PART'
-                          ? `${order.asset.componentCategory ?? 'Pieza'} — ${order.asset.model}`
-                          : `${order.asset.brand} ${order.asset.model} ${order.asset.year ?? ''}`}
-                      </p>
-                      <p className="text-xs text-slate-600 truncate">
-                        {order.customer.fullName} · Técnico: {order.assignedTechnician}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
-                      {!isTechnician && (
-                        <div className="text-left sm:text-right">
-                          <p className="text-sm font-mono font-bold text-slate-950 tabular-nums">
-                            {formatUsd(total)}
-                          </p>
-                          <p className="text-xs font-mono text-slate-500 tabular-nums">
-                            Cobrado {formatUsd(paid)}
-                          </p>
+                  return (
+                    <button
+                      key={order.id}
+                      type="button"
+                      onClick={() => setRoute({ type: 'ORDER_DETAIL', orderId: order.id })}
+                      className="w-full text-left px-4 sm:px-5 py-4 hover:bg-slate-50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          <span className="font-mono font-semibold text-slate-900">
+                            {order.asset.assetType === 'STANDALONE_PART'
+                              ? 'MESÓN'
+                              : order.asset.plateDisplay}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{order.orderNumber}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {order.stageName ? order.stageName : ORDER_STATUS_LABELS[order.status]}
+                          </span>
+                          {!order.synced && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-700 font-semibold">Pendiente sync</span>
+                            </>
+                          )}
+                          {hasClaim && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-blue-700 font-semibold">Aseguradora</span>
+                            </>
+                          )}
                         </div>
-                      )}
-                      <ChevronRight className="w-5 h-5 text-slate-400" />
-                    </div>
-                  </button>
-                );
-              })}
+                        <p className="text-base font-bold text-slate-950 truncate">
+                          {order.asset.assetType === 'STANDALONE_PART'
+                            ? `${order.asset.componentCategory ?? 'Pieza'} — ${order.asset.model}`
+                            : `${order.asset.brand} ${order.asset.model} ${order.asset.year ?? ''}`}
+                        </p>
+                        <p className="text-xs text-slate-600 truncate">
+                          {order.customer.fullName} · Técnico: {order.assignedTechnician}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                        {!isTechnician && (
+                          <div className="text-left sm:text-right">
+                            <p className="text-sm font-mono font-bold text-slate-950 tabular-nums">
+                              {formatUsd(total)}
+                            </p>
+                            <p className="text-xs font-mono text-slate-500 tabular-nums">
+                              Cobrado {formatUsd(paid)}
+                            </p>
+                          </div>
+                        )}
+                        <ChevronRight className="w-5 h-5 text-slate-400" />
+                      </div>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </div>
         )}
@@ -1325,7 +1509,7 @@ export function AutoRedApp() {
           <FleetsView
             fleets={fleets}
             orders={orders}
-            workshopName={profile.tradeName}
+            workshopName={displayTradeName}
             onAddFleet={(fleet) => setFleets((prev) => [fleet, ...prev])}
             onAddVehicleToFleet={(fleetId, vehicle) =>
               setFleets((prev) =>
@@ -1368,53 +1552,60 @@ export function AutoRedApp() {
 
             {effectiveNetworkTab === 'SUBORDERS' && !isTechnician && (
               <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
-                {allSubOrders.map(({ order, sub }) => (
-                  <div
-                    key={sub.id}
-                    className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1">
-                      <p className="text-xs text-slate-500">
-                        <strong className="text-slate-900">{sub.partnerName}</strong> ·{' '}
-                        <span className="font-mono">{order.orderNumber}</span> ·{' '}
-                        {order.asset.plateDisplay ?? 'Pieza'} {order.asset.brand} {order.asset.model}
-                      </p>
-                      <p className="text-base font-bold text-slate-950">
-                        {sub.componentDescription}
-                      </p>
-                      <p className="text-xs text-slate-600">
-                        {sub.hideCustomerIdentity ? 'Cliente oculto' : 'Cliente visible'} · Costo
-                        inter-taller:{' '}
-                        <strong className="font-mono">
-                          {sub.partnerCost !== null ? formatUsd(sub.partnerCost) : 'Pendiente'}
-                        </strong>
-                      </p>
-                    </div>
-                    <div className="flex gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setRoute({
-                            type: 'PARTNER_GUEST_LINK',
-                            orderId: order.id,
-                            subOrderId: sub.id,
-                          })
-                        }
-                        className="min-h-[42px] px-4 rounded-lg bg-slate-900 text-white text-xs font-semibold flex items-center gap-1.5"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Abrir Guest Link
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRoute({ type: 'ORDER_DETAIL', orderId: order.id })}
-                        className="min-h-[42px] px-3.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800"
-                      >
-                        Ver orden
-                      </button>
-                    </div>
+                {allSubOrders.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-slate-500">
+                    Aún no tienes subórdenes enviadas a talleres especialistas.
                   </div>
-                ))}
+                ) : (
+                  allSubOrders.map(({ order, sub }) => (
+                    <div
+                      key={sub.id}
+                      className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <p className="text-xs text-slate-500">
+                          <strong className="text-slate-900">{sub.partnerName}</strong> ·{' '}
+                          <span className="font-mono">{order.orderNumber}</span> ·{' '}
+                          {order.asset.plateDisplay ?? 'Pieza'} {order.asset.brand}{' '}
+                          {order.asset.model}
+                        </p>
+                        <p className="text-base font-bold text-slate-950">
+                          {sub.componentDescription}
+                        </p>
+                        <p className="text-xs text-slate-600">
+                          {sub.hideCustomerIdentity ? 'Cliente oculto' : 'Cliente visible'} · Costo
+                          inter-taller:{' '}
+                          <strong className="font-mono">
+                            {sub.partnerCost !== null ? formatUsd(sub.partnerCost) : 'Pendiente'}
+                          </strong>
+                        </p>
+                      </div>
+                      <div className="flex gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRoute({
+                              type: 'PARTNER_GUEST_LINK',
+                              orderId: order.id,
+                              subOrderId: sub.id,
+                            })
+                          }
+                          className="min-h-[42px] px-4 rounded-lg bg-slate-900 text-white text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Abrir Guest Link
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRoute({ type: 'ORDER_DETAIL', orderId: order.id })}
+                          className="min-h-[42px] px-3.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800"
+                        >
+                          Ver orden
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             )}
 
@@ -1422,7 +1613,7 @@ export function AutoRedApp() {
               <PartsRfqView
                 orders={orders}
                 requests={partsRfqs}
-                workshopName={profile.tradeName}
+                workshopName={displayTradeName}
                 onCreateRequest={handleCreateRfqRequest}
                 onAddOffer={handleAddRfqOffer}
                 onAwardOffer={handleAwardPartsOffer}
@@ -1440,7 +1631,7 @@ export function AutoRedApp() {
 
             {effectiveNetworkTab === 'LIBRARY' && (
               <PrivateLibraryView
-                workshopName={profile.tradeName}
+                workshopName={displayTradeName}
                 docs={libraryDocs}
                 onAddDoc={(doc) => setLibraryDocs((prev) => [doc, ...prev])}
               />
@@ -1490,11 +1681,7 @@ export function AutoRedApp() {
           currentProfile={profile}
           fiscalSettings={fiscalSettings}
           onClose={() => setShowOnboarding(false)}
-          onApplyProfile={(nextProfile, nextFiscal) => {
-            setProfile(nextProfile);
-            setFiscalSettings(nextFiscal);
-            setSelectedStage('ALL');
-          }}
+          onApplyProfile={handleApplyOrganizationProfile}
         />
       )}
 
@@ -1502,7 +1689,7 @@ export function AutoRedApp() {
         <TeamRolesModal
           isOpen={showTeamModal}
           currentUserId={sessionUser.id}
-          workshopName={profile.tradeName}
+          workshopName={displayTradeName}
           onClose={() => setShowTeamModal(false)}
         />
       )}

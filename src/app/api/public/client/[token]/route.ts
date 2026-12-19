@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import {
   assets,
+  billingDocuments,
   commercialLineItems,
   customers,
   inspectionItems,
@@ -142,7 +143,10 @@ export async function PATCH(
     }
 
     const [order] = await db
-      .select({ id: workOrders.id })
+      .select({
+        id: workOrders.id,
+        status: workOrders.status,
+      })
       .from(workOrders)
       .where(eq(workOrders.clientShareToken, token))
       .limit(1);
@@ -151,11 +155,42 @@ export async function PATCH(
       return NextResponse.json({ error: 'Orden no encontrada.' }, { status: 404 });
     }
 
+    // Bloquea cambios públicos una vez cerrada o lista para entrega
+    if (
+      order.status === 'READY_FOR_PICKUP' ||
+      order.status === 'DELIVERED' ||
+      order.status === 'CANCELLED'
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            'Esta orden ya fue cerrada o está lista para entrega. Comunícate con el taller para cualquier cambio.',
+        },
+        { status: 409 }
+      );
+    }
+
+    const [existingDoc] = await db
+      .select({ id: billingDocuments.id })
+      .from(billingDocuments)
+      .where(eq(billingDocuments.workOrderId, order.id))
+      .limit(1);
+
+    if (existingDoc) {
+      return NextResponse.json(
+        {
+          error:
+            'Esta orden ya tiene un comprobante emitido. Comunícate con el taller para cualquier cambio.',
+        },
+        { status: 409 }
+      );
+    }
+
     const [updated] = await db
       .update(commercialLineItems)
       .set({
         approvalState: body.approvalState,
-        approvedAt: new Date(),
+        approvedAt: body.approvalState === 'APPROVED' ? new Date() : null,
       })
       .where(
         and(
@@ -173,7 +208,27 @@ export async function PATCH(
       return NextResponse.json({ error: 'Ítem no encontrado en esta orden.' }, { status: 404 });
     }
 
-    return NextResponse.json({ line: updated });
+    // Transición automática AWAITING_APPROVAL -> IN_PROGRESS cuando no quedan ítems pendientes y hay al menos 1 aprobado
+    let nextStatus = order.status;
+    if (order.status === 'AWAITING_APPROVAL') {
+      const allLines = await db
+        .select({ approvalState: commercialLineItems.approvalState })
+        .from(commercialLineItems)
+        .where(eq(commercialLineItems.workOrderId, order.id));
+
+      const hasPending = allLines.some((l) => l.approvalState === 'PENDING');
+      const hasApproved = allLines.some((l) => l.approvalState === 'APPROVED');
+
+      if (!hasPending && hasApproved) {
+        await db
+          .update(workOrders)
+          .set({ status: 'IN_PROGRESS', updatedAt: new Date() })
+          .where(eq(workOrders.id, order.id));
+        nextStatus = 'IN_PROGRESS';
+      }
+    }
+
+    return NextResponse.json({ line: updated, orderStatus: nextStatus });
   } catch (error) {
     console.error('[PATCH /api/public/client/[token]]', error);
     return NextResponse.json({ error: 'No se pudo guardar tu aprobación.' }, { status: 500 });

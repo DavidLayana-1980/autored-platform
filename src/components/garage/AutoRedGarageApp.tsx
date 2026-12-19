@@ -3,22 +3,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Bell, Car, FileCheck2, LogOut, MapPin, RefreshCw, Wallet, Wrench } from 'lucide-react';
+import {
+  AlertCircle,
+  Bell,
+  Car,
+  CheckCircle2,
+  FileCheck2,
+  LogOut,
+  MapPin,
+  RefreshCw,
+  Wallet,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { GarageDirectoryBookingView } from '@/components/garage/GarageDirectoryBookingView';
 import { GarageExpensesView } from '@/components/garage/GarageExpensesView';
 import { GaragePassportOrdersView } from '@/components/garage/GaragePassportOrdersView';
 import { GarageVaultAlertsView } from '@/components/garage/GarageVaultAlertsView';
 import { GarageVehiclesView } from '@/components/garage/GarageVehiclesView';
 import { VERIFIED_DIRECTORY_WORKSHOPS } from '@/data/seedExtended';
-import {
-  INITIAL_GARAGE_ALERTS,
-  INITIAL_GARAGE_DOCUMENTS,
-  INITIAL_GARAGE_EXPENSES,
-  INITIAL_GARAGE_PASSPORT_RECORDS,
-  INITIAL_GARAGE_VEHICLES,
-  INITIAL_GARAGE_WORKSHOP_ORDERS,
-  INITIAL_OWNER_ACCOUNT,
-} from '@/data/seedGarage';
 import type { ApprovalState } from '@/types/autored';
 import type {
   GarageActiveWorkshopOrder,
@@ -41,9 +44,22 @@ interface GarageSessionUser {
   ownerAccountId: string | null;
 }
 
+interface GarageToast {
+  type: 'error' | 'success';
+  message: string;
+}
+
 const GARAGE_STORAGE_KEY_PREFIX = 'autored_garage_b2c_v1';
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const EMPTY_OWNER_PROFILE: OwnerAccountProfile = {
+  id: '',
+  fullName: '',
+  email: '',
+  whatsappPhone: '',
+  city: 'Quito',
+};
 
 interface PersistedGarageState {
   owner?: OwnerAccountProfile;
@@ -56,62 +72,103 @@ interface PersistedGarageState {
   bookings?: GarageBookingRequest[];
 }
 
+async function readApiError(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = (await res.json()) as { error?: string };
+    if (typeof data?.error === 'string' && data.error.trim()) {
+      return data.error.trim();
+    }
+  } catch {
+    // Ignorar cuerpo no JSON
+  }
+  return fallback;
+}
+
 export const AutoRedGarageApp: React.FC = () => {
   const router = useRouter();
   const [sessionUser, setSessionUser] = useState<GarageSessionUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [toast, setToast] = useState<GarageToast | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const [owner, setOwner] = useState<OwnerAccountProfile>(INITIAL_OWNER_ACCOUNT);
-  const [vehicles, setVehicles] = useState<GarageVehicle[]>(INITIAL_GARAGE_VEHICLES);
-  const [expenses, setExpenses] = useState<GaragePrivateExpense[]>(INITIAL_GARAGE_EXPENSES);
-  const [documents, setDocuments] = useState<GarageVaultDocument[]>(INITIAL_GARAGE_DOCUMENTS);
-  const [alerts, setAlerts] = useState<GarageAlert[]>(INITIAL_GARAGE_ALERTS);
-  const [passportRecords, setPassportRecords] = useState<GaragePassportRecord[]>(
-    INITIAL_GARAGE_PASSPORT_RECORDS
-  );
-  const [workshopOrders, setWorkshopOrders] = useState<GarageActiveWorkshopOrder[]>(
-    INITIAL_GARAGE_WORKSHOP_ORDERS
-  );
+  const [owner, setOwner] = useState<OwnerAccountProfile>(EMPTY_OWNER_PROFILE);
+  const [vehicles, setVehicles] = useState<GarageVehicle[]>([]);
+  const [expenses, setExpenses] = useState<GaragePrivateExpense[]>([]);
+  const [documents, setDocuments] = useState<GarageVaultDocument[]>([]);
+  const [alerts, setAlerts] = useState<GarageAlert[]>([]);
+  const [passportRecords, setPassportRecords] = useState<GaragePassportRecord[]>([]);
+  const [workshopOrders, setWorkshopOrders] = useState<GarageActiveWorkshopOrder[]>([]);
   const [bookings, setBookings] = useState<GarageBookingRequest[]>([]);
+
   const [section, setSection] = useState<GarageSection>('VEHICLES');
   const [selectedAssetId, setSelectedAssetId] = useState<string>('ALL');
   const [clientNow, setClientNow] = useState<Date | null>(null);
   const [syncing, setSyncing] = useState(false);
   const hydratedRef = useRef(false);
 
-  const loadFromPostgreSql = useCallback(async () => {
-    setSyncing(true);
-    try {
-      const res = await fetch('/api/garage/overview', { cache: 'no-store' });
-      if (res.status === 401 || res.status === 403) {
-        router.replace('/login?next=/garage');
-        return false;
-      }
-      if (!res.ok) return false;
-      const data = (await res.json()) as {
-        owner: OwnerAccountProfile;
-        vehicles: GarageVehicle[];
-        expenses: GaragePrivateExpense[];
-        documents: GarageVaultDocument[];
-        alerts: GarageAlert[];
-        passportRecords: GaragePassportRecord[];
-        activeWorkshopOrders: GarageActiveWorkshopOrder[];
-      };
-      setOwner(data.owner);
-      setVehicles(data.vehicles);
-      setExpenses(data.expenses);
-      setDocuments(data.documents);
-      setAlerts(data.alerts);
-      setPassportRecords(data.passportRecords);
-      setWorkshopOrders(data.activeWorkshopOrders);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      setSyncing(false);
+  const showToast = useCallback((type: GarageToast['type'], message: string) => {
+    setToast({ type, message });
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
     }
-  }, [router]);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const loadFromPostgreSql = useCallback(
+    async (silent = false) => {
+      setSyncing(true);
+      try {
+        const res = await fetch('/api/garage/overview', { cache: 'no-store' });
+        if (res.status === 401 || res.status === 403) {
+          router.replace('/login?next=/garage');
+          return false;
+        }
+        if (!res.ok) {
+          if (!silent) {
+            const msg = await readApiError(res, 'No se pudo actualizar tu Garage desde la nube.');
+            showToast('error', msg);
+          }
+          return false;
+        }
+        const data = (await res.json()) as {
+          owner: OwnerAccountProfile;
+          vehicles: GarageVehicle[];
+          expenses: GaragePrivateExpense[];
+          documents: GarageVaultDocument[];
+          alerts: GarageAlert[];
+          passportRecords: GaragePassportRecord[];
+          activeWorkshopOrders: GarageActiveWorkshopOrder[];
+        };
+        setOwner(data.owner);
+        setVehicles(data.vehicles);
+        setExpenses(data.expenses);
+        setDocuments(data.documents);
+        setAlerts(data.alerts);
+        setPassportRecords(data.passportRecords);
+        setWorkshopOrders(data.activeWorkshopOrders);
+        return true;
+      } catch {
+        if (!silent) {
+          showToast('error', 'Sin conexión con el servidor. Mostrando tu última copia local.');
+        }
+        return false;
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [router, showToast]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -138,33 +195,53 @@ export const AutoRedGarageApp: React.FC = () => {
 
         const confirmedUser = meData.user;
         setSessionUser(confirmedUser);
+        setOwner((prev) => ({
+          ...prev,
+          id: confirmedUser.ownerAccountId ?? prev.id,
+          fullName: confirmedUser.fullName,
+          email: confirmedUser.email,
+        }));
         setClientNow(new Date());
 
-        // 1. Cargar caché local aislada por cuenta para respuesta instantánea
-        try {
-          const storageKey = `${GARAGE_STORAGE_KEY_PREFIX}_${confirmedUser.id}`;
-          const raw = localStorage.getItem(storageKey);
-          if (raw) {
-            const parsed = JSON.parse(raw) as PersistedGarageState;
-            if (parsed.owner) setOwner(parsed.owner);
-            if (parsed.vehicles) setVehicles(parsed.vehicles);
-            if (parsed.expenses) setExpenses(parsed.expenses);
-            if (parsed.documents) setDocuments(parsed.documents);
-            if (parsed.alerts) setAlerts(parsed.alerts);
-            if (parsed.passportRecords) setPassportRecords(parsed.passportRecords);
-            if (parsed.workshopOrders) setWorkshopOrders(parsed.workshopOrders);
-            if (parsed.bookings) setBookings(parsed.bookings);
+        const storageKey = `${GARAGE_STORAGE_KEY_PREFIX}_${confirmedUser.id}`;
+
+        // 1. Hidratar en vivo desde PostgreSQL (fuente de verdad) antes de mostrar pantalla
+        const ok = await loadFromPostgreSql(true);
+        if (cancelled) return;
+
+        // 2. Si no hubo red, cargar copia local aislada de esta misma cuenta
+        if (!ok) {
+          try {
+            const raw = localStorage.getItem(storageKey);
+            if (raw) {
+              const parsed = JSON.parse(raw) as PersistedGarageState;
+              if (parsed.owner) setOwner(parsed.owner);
+              if (Array.isArray(parsed.vehicles)) setVehicles(parsed.vehicles);
+              if (Array.isArray(parsed.expenses)) setExpenses(parsed.expenses);
+              if (Array.isArray(parsed.documents)) setDocuments(parsed.documents);
+              if (Array.isArray(parsed.alerts)) setAlerts(parsed.alerts);
+              if (Array.isArray(parsed.passportRecords)) setPassportRecords(parsed.passportRecords);
+              if (Array.isArray(parsed.workshopOrders)) setWorkshopOrders(parsed.workshopOrders);
+              if (Array.isArray(parsed.bookings)) setBookings(parsed.bookings);
+            }
+          } catch {
+            // Ignorar caché corrupta
           }
-        } catch {
-          // Ignorar caché corrupta
-        } finally {
-          hydratedRef.current = true;
+          showToast('error', 'No se pudo conectar con la nube. Usando copia local.');
+        } else {
+          try {
+            const raw = localStorage.getItem(storageKey);
+            if (raw) {
+              const parsed = JSON.parse(raw) as PersistedGarageState;
+              if (Array.isArray(parsed.bookings)) setBookings(parsed.bookings);
+            }
+          } catch {
+            // Ignorar
+          }
         }
 
+        hydratedRef.current = true;
         setAuthChecking(false);
-
-        // 2. Hidratar en vivo desde PostgreSQL (fuente de verdad)
-        await loadFromPostgreSql();
       } catch {
         if (!cancelled) {
           router.replace('/login?next=/garage');
@@ -173,10 +250,11 @@ export const AutoRedGarageApp: React.FC = () => {
     };
 
     void initGarageSession();
+
     return () => {
       cancelled = true;
     };
-  }, [loadFromPostgreSql, router]);
+  }, [loadFromPostgreSql, router, showToast]);
 
   useEffect(() => {
     if (!hydratedRef.current || !sessionUser) return;
@@ -233,6 +311,7 @@ export const AutoRedGarageApp: React.FC = () => {
   const openAlertsCount = useMemo(() => alerts.filter((a) => !a.isResolved).length, [alerts]);
 
   const handleAddVehicle = async (vehicle: GarageVehicle) => {
+    const tempId = vehicle.id;
     setVehicles((prev) => [vehicle, ...prev]);
     try {
       const res = await fetch('/api/garage/vehicles', {
@@ -250,15 +329,25 @@ export const AutoRedGarageApp: React.FC = () => {
           color: vehicle.color,
         }),
       });
-      if (res.ok) {
-        await loadFromPostgreSql();
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
       }
+      if (!res.ok) {
+        const msg = await readApiError(res, 'No se pudo registrar el vehículo.');
+        setVehicles((prev) => prev.filter((v) => v.id !== tempId));
+        showToast('error', msg);
+        return;
+      }
+      await loadFromPostgreSql(true);
+      showToast('success', `Vehículo ${vehicle.plateDisplay} guardado en tu Garage.`);
     } catch {
-      // Permanece en caché local si está offline
+      showToast('error', 'Sin conexión: no se pudo guardar el vehículo en la nube.');
     }
   };
 
   const handleUpdateVehicle = async (updated: GarageVehicle) => {
+    const previous = vehicles.find((v) => v.id === updated.id);
     setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
     if (!UUID_REGEX.test(updated.id)) return;
     try {
@@ -272,15 +361,26 @@ export const AutoRedGarageApp: React.FC = () => {
           allowWorkshopHistorySync: updated.allowWorkshopHistorySync,
         }),
       });
-      if (res.ok) {
-        await loadFromPostgreSql();
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
       }
+      if (!res.ok) {
+        const msg = await readApiError(res, 'No se pudo actualizar el vehículo.');
+        if (previous) {
+          setVehicles((prev) => prev.map((v) => (v.id === updated.id ? previous : v)));
+        }
+        showToast('error', msg);
+        return;
+      }
+      await loadFromPostgreSql(true);
     } catch {
-      // Respaldo offline activo
+      showToast('error', 'Sin conexión: no se pudo actualizar el vehículo.');
     }
   };
 
   const handleAddExpense = async (expense: GaragePrivateExpense) => {
+    const tempId = expense.id;
     setExpenses((prev) => [expense, ...prev]);
     if (!UUID_REGEX.test(expense.assetId)) return;
     try {
@@ -297,25 +397,47 @@ export const AutoRedGarageApp: React.FC = () => {
           receiptUrl: expense.receiptUrl,
         }),
       });
-      if (res.ok) {
-        await loadFromPostgreSql();
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
       }
+      if (!res.ok) {
+        const msg = await readApiError(res, 'No se pudo guardar el gasto privado.');
+        setExpenses((prev) => prev.filter((e) => e.id !== tempId));
+        showToast('error', msg);
+        return;
+      }
+      await loadFromPostgreSql(true);
+      showToast('success', 'Gasto privado registrado.');
     } catch {
-      // Respaldo offline activo
+      showToast('error', 'Sin conexión: no se pudo guardar el gasto en la nube.');
     }
   };
 
   const handleDeleteExpense = async (id: string) => {
+    const previous = expenses.find((e) => e.id === id);
     setExpenses((prev) => prev.filter((e) => e.id !== id));
     if (!UUID_REGEX.test(id)) return;
     try {
-      await fetch(`/api/garage/expenses?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/garage/expenses?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
+      }
+      if (!res.ok) {
+        const msg = await readApiError(res, 'No se pudo eliminar el gasto.');
+        if (previous) setExpenses((prev) => [previous, ...prev]);
+        showToast('error', msg);
+      }
     } catch {
-      // Respaldo offline activo
+      showToast('error', 'Sin conexión: no se pudo eliminar el gasto.');
     }
   };
 
   const handleAddDocument = async (doc: GarageVaultDocument) => {
+    const tempId = doc.id;
     setDocuments((prev) => [doc, ...prev]);
     if (!UUID_REGEX.test(doc.assetId)) return;
     try {
@@ -331,23 +453,47 @@ export const AutoRedGarageApp: React.FC = () => {
           expiresOn: doc.expiresOn,
         }),
       });
-      if (res.ok) await loadFromPostgreSql();
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
+      }
+      if (!res.ok) {
+        const msg = await readApiError(res, 'No se pudo guardar el documento en tu bóveda.');
+        setDocuments((prev) => prev.filter((d) => d.id !== tempId));
+        showToast('error', msg);
+        return;
+      }
+      await loadFromPostgreSql(true);
+      showToast('success', 'Documento guardado en tu bóveda privada.');
     } catch {
-      // Respaldo offline activo
+      showToast('error', 'Sin conexión: no se pudo guardar el documento.');
     }
   };
 
   const handleDeleteDocument = async (id: string) => {
+    const previous = documents.find((d) => d.id === id);
     setDocuments((prev) => prev.filter((d) => d.id !== id));
     if (!UUID_REGEX.test(id)) return;
     try {
-      await fetch(`/api/garage/vault?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/garage/vault?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
+      }
+      if (!res.ok) {
+        const msg = await readApiError(res, 'No se pudo eliminar el documento.');
+        if (previous) setDocuments((prev) => [previous, ...prev]);
+        showToast('error', msg);
+      }
     } catch {
-      // Respaldo offline activo
+      showToast('error', 'Sin conexión: no se pudo eliminar el documento.');
     }
   };
 
   const handleAddAlert = async (alert: GarageAlert) => {
+    const tempId = alert.id;
     setAlerts((prev) => [alert, ...prev]);
     if (!UUID_REGEX.test(alert.assetId)) return;
     try {
@@ -363,9 +509,20 @@ export const AutoRedGarageApp: React.FC = () => {
           dueKm: alert.dueKm,
         }),
       });
-      if (res.ok) await loadFromPostgreSql();
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
+      }
+      if (!res.ok) {
+        const msg = await readApiError(res, 'No se pudo guardar el recordatorio.');
+        setAlerts((prev) => prev.filter((a) => a.id !== tempId));
+        showToast('error', msg);
+        return;
+      }
+      await loadFromPostgreSql(true);
+      showToast('success', 'Alerta guardada.');
     } catch {
-      // Respaldo offline activo
+      showToast('error', 'Sin conexión: no se pudo guardar la alerta.');
     }
   };
 
@@ -375,7 +532,7 @@ export const AutoRedGarageApp: React.FC = () => {
     setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, isResolved: nextResolved } : a)));
     if (!UUID_REGEX.test(id)) return;
     try {
-      await fetch('/api/garage/vault', {
+      const res = await fetch('/api/garage/vault', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -383,8 +540,17 @@ export const AutoRedGarageApp: React.FC = () => {
           isResolved: nextResolved,
         }),
       });
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
+      }
+      if (!res.ok && target) {
+        const msg = await readApiError(res, 'No se pudo actualizar la alerta.');
+        setAlerts((prev) => prev.map((a) => (a.id === id ? target : a)));
+        showToast('error', msg);
+      }
     } catch {
-      // Respaldo offline activo
+      showToast('error', 'Sin conexión: no se pudo actualizar la alerta.');
     }
   };
 
@@ -393,6 +559,7 @@ export const AutoRedGarageApp: React.FC = () => {
     lineId: string,
     approvalState: Exclude<ApprovalState, 'PENDING'>
   ) => {
+    const previousOrder = workshopOrders.find((o) => o.id === orderId);
     setWorkshopOrders((prev) =>
       prev.map((order) => {
         if (order.id !== orderId) return order;
@@ -418,7 +585,7 @@ export const AutoRedGarageApp: React.FC = () => {
 
     if (!UUID_REGEX.test(lineId)) return;
     try {
-      await fetch('/api/garage/overview', {
+      const res = await fetch('/api/garage/overview', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -426,8 +593,26 @@ export const AutoRedGarageApp: React.FC = () => {
           approvalState,
         }),
       });
+      if (res.status === 401) {
+        router.replace('/login?next=/garage');
+        return;
+      }
+      if (!res.ok) {
+        const msg = await readApiError(res, 'No se pudo registrar tu aprobación.');
+        if (previousOrder) {
+          setWorkshopOrders((prev) => prev.map((o) => (o.id === orderId ? previousOrder : o)));
+        }
+        showToast('error', msg);
+        return;
+      }
+      showToast(
+        'success',
+        approvalState === 'APPROVED'
+          ? 'Trabajo aprobado y notificado al taller.'
+          : 'Ítem rechazado y notificado al taller.'
+      );
     } catch {
-      // Respaldo offline activo
+      showToast('error', 'Sin conexión: no se pudo enviar tu decisión al taller.');
     }
   };
 
@@ -439,7 +624,7 @@ export const AutoRedGarageApp: React.FC = () => {
             AG
           </div>
           <p className="text-sm font-semibold text-slate-800">
-            Verificando tu sesión de AutoRed Garage...
+            Cargando tu espacio de AutoRed Garage...
           </p>
         </div>
       </div>
@@ -461,6 +646,36 @@ export const AutoRedGarageApp: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-6 right-4 left-4 md:left-auto md:max-w-md z-50"
+        >
+          <div
+            className={`px-4 py-3 rounded-xl border shadow-lg flex items-start gap-2.5 text-xs font-semibold ${
+              toast.type === 'error'
+                ? 'bg-red-50 border-red-200 text-red-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            {toast.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+            )}
+            <span className="flex-1 leading-relaxed">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Cerrar aviso"
+              className="p-0.5 rounded hover:bg-black/5"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 shrink-0">
@@ -645,7 +860,8 @@ export const AutoRedGarageApp: React.FC = () => {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
           <span>
             Cuenta Garage: <strong className="text-slate-800">{owner.fullName}</strong> (
-            {sessionUser.email}) · {owner.city} · WhatsApp {owner.whatsappPhone}
+            {sessionUser.email}) · {owner.city}
+            {owner.whatsappPhone ? ` · WhatsApp ${owner.whatsappPhone}` : ''}
           </span>
           <span>Datos privados B2C aislados de la operación de talleres</span>
         </div>

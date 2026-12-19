@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, count, desc, eq, ne } from 'drizzle-orm';
+import { and, desc, eq, ne } from 'drizzle-orm';
 import { db } from '@/db';
 import {
   billingDocuments,
@@ -28,13 +28,18 @@ const VALID_TAX_REGIMES = new Set<TaxRegime>([
   'RIMPE_NEGOCIO_POPULAR',
 ]);
 
-function normalizeSriStatus(
-  raw: string
-): BillingDocumentRecord['sriStatus'] {
+function normalizeSriStatus(raw: string): BillingDocumentRecord['sriStatus'] {
   if (raw === 'READY_FOR_SRI' || raw === 'AUTHORIZED_SANDBOX') {
     return raw;
   }
   return 'INTERNAL_ONLY';
+}
+
+function extractSequenceTail(sequenceNumber: string): number {
+  const parts = sequenceNumber.split('-');
+  const tail = parts[parts.length - 1] ?? '';
+  const parsed = Number.parseInt(tail, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 export async function GET() {
@@ -60,12 +65,11 @@ export async function GET() {
       .orderBy(desc(billingDocuments.issuedAt));
 
     const documents: BillingDocumentRecord[] = rows.map(({ doc, orderNumber, orgTaxRegime }) => {
-      const inferredRegime: TaxRegime =
-        doc.sriLegend?.includes('NEGOCIO POPULAR')
-          ? 'RIMPE_NEGOCIO_POPULAR'
-          : doc.sriLegend?.includes('RIMPE')
-            ? 'RIMPE_EMPRENDEDOR'
-            : orgTaxRegime;
+      const inferredRegime: TaxRegime = doc.sriLegend?.includes('NEGOCIO POPULAR')
+        ? 'RIMPE_NEGOCIO_POPULAR'
+        : doc.sriLegend?.includes('RIMPE')
+          ? 'RIMPE_EMPRENDEDOR'
+          : orgTaxRegime;
 
       return {
         id: doc.id,
@@ -172,20 +176,45 @@ export async function POST(request: NextRequest) {
       0
     );
 
-    const tax = calculateEcuadorTaxes(subtotal, effectiveTaxRegime, docType);
+    if (docType !== 'PROFORMA' && subtotal <= 0) {
+      return NextResponse.json(
+        {
+          error:
+            'No hay ítems aprobados con valor mayor a $0 en esta orden para emitir este comprobante.',
+        },
+        { status: 400 }
+      );
+    }
 
+    const tax = calculateEcuadorTaxes(subtotal, effectiveTaxRegime, docType);
     const cleanBuyerName = body.buyerName?.trim() || orderRow.customer.fullName;
     const rawIdDigits = (body.buyerIdNumber ?? orderRow.customer.idNumber ?? '').replace(/\D/g, '');
     const cleanBuyerId =
       rawIdDigits.length === 10 || rawIdDigits.length === 13 ? rawIdDigits : '9999999999999';
 
+    // Transacción con bloqueo de fila en organizations para evitar colisiones de secuencial en concurrencia
     const created = await db.transaction(async (tx) => {
-      const [countRow] = await tx
-        .select({ total: count() })
-        .from(billingDocuments)
-        .where(eq(billingDocuments.organizationId, organizationId));
+      await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .for('update');
 
-      const nextSeq = Number(countRow?.total ?? 0) + 1;
+      const existingDocs = await tx
+        .select({ sequenceNumber: billingDocuments.sequenceNumber })
+        .from(billingDocuments)
+        .where(
+          and(
+            eq(billingDocuments.organizationId, organizationId),
+            eq(billingDocuments.docType, docType)
+          )
+        );
+
+      const maxSeq = existingDocs.reduce(
+        (max, row) => Math.max(max, extractSequenceTail(row.sequenceNumber)),
+        0
+      );
+      const nextSeq = maxSeq + 1;
       const est = (orderRow.org.sriEstablishmentCode || '001').padStart(3, '0').slice(0, 3);
       const pto = (orderRow.org.sriEmissionPointCode || '001').padStart(3, '0').slice(0, 3);
       const sequenceNumber = `${est}-${pto}-${String(nextSeq).padStart(9, '0')}`;

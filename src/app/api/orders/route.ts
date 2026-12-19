@@ -127,8 +127,8 @@ export async function GET() {
         customer: {
           id: customer.id,
           fullName: customer.fullName,
-          whatsappPhone: customer.whatsappPhone,
-          idNumber: customer.idNumber ?? undefined,
+          whatsappPhone: isTechnician ? '' : customer.whatsappPhone,
+          idNumber: isTechnician ? undefined : (customer.idNumber ?? undefined),
         },
         usageReading: order.usageReading ?? undefined,
         usageUnit: order.usageUnit,
@@ -159,6 +159,7 @@ export async function GET() {
           })),
           shareInPassport: tech?.shareInPassport ?? true,
         },
+        // Protección real en servidor: el rol Técnico ve los trabajos/repuestos aprobados, pero NUNCA precios
         commercialLines: orderLines.map((l) => ({
           id: l.id,
           catalogCode: l.catalogCode ?? undefined,
@@ -167,7 +168,7 @@ export async function GET() {
           partOrigin: (l.partOrigin as PartOrigin | null) ?? undefined,
           warrantyMonths: l.warrantyMonths,
           quantity: Number(l.quantity),
-          unitPrice: Number(l.unitPrice),
+          unitPrice: isTechnician ? 0 : Number(l.unitPrice),
           approvalState: l.approvalState,
           approvedAt: l.approvedAt?.toISOString(),
           linkedSubOrderId: l.linkedSubOrderId ?? undefined,
@@ -193,7 +194,7 @@ export async function GET() {
             id: s.id,
             guestToken: s.guestToken,
             partnerName: s.partnerName,
-            partnerWhatsapp: s.partnerWhatsapp,
+            partnerWhatsapp: isTechnician ? '' : s.partnerWhatsapp,
             hideCustomerIdentity: s.hideCustomerIdentity,
             componentDescription: s.componentDescription,
             technicalBrief: s.technicalBrief,

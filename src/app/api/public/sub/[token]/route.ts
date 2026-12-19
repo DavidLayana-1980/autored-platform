@@ -7,6 +7,51 @@ import type { CompressedPhoto, SubOrderStatus } from '@/types/autored';
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const ALLOWED_PARTNER_STATUSES = new Set<SubOrderStatus>(['IN_PROGRESS', 'READY']);
+
+function isSafePhotoUrl(url: string): boolean {
+  const clean = url.trim();
+  return (
+    clean.startsWith('/api/uploads/') ||
+    clean.startsWith('https://') ||
+    clean.startsWith('data:image/')
+  );
+}
+
+function sanitizePartnerPhotos(raw: unknown): CompressedPhoto[] | null {
+  if (!Array.isArray(raw)) return null;
+  const cleaned: CompressedPhoto[] = [];
+
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<CompressedPhoto>;
+    if (typeof candidate.url !== 'string' || !isSafePhotoUrl(candidate.url)) continue;
+
+    cleaned.push({
+      id: typeof candidate.id === 'string' && candidate.id.trim() ? candidate.id.slice(0, 64) : `sub-ph-${cleaned.length + 1}`,
+      url: candidate.url.trim(),
+      caption:
+        typeof candidate.caption === 'string' && candidate.caption.trim()
+          ? candidate.caption.trim().slice(0, 160)
+          : 'Evidencia de especialista',
+      originalKb:
+        typeof candidate.originalKb === 'number' && Number.isFinite(candidate.originalKb)
+          ? Math.max(1, Math.round(candidate.originalKb))
+          : undefined,
+      compressedKb:
+        typeof candidate.compressedKb === 'number' && Number.isFinite(candidate.compressedKb)
+          ? Math.max(1, Math.round(candidate.compressedKb))
+          : 1,
+      createdAt:
+        typeof candidate.createdAt === 'string' && candidate.createdAt.trim()
+          ? candidate.createdAt
+          : new Date().toISOString(),
+    });
+  }
+
+  return cleaned;
+}
+
 export async function GET(
   _request: NextRequest,
   context: { params: Promise<{ token: string }> }
@@ -87,26 +132,75 @@ export async function PATCH(
       return NextResponse.json({ error: 'Enlace inválido.' }, { status: 404 });
     }
 
+    const [existing] = await db
+      .select({ id: subWorkOrders.id, status: subWorkOrders.status })
+      .from(subWorkOrders)
+      .where(eq(subWorkOrders.guestToken, token))
+      .limit(1);
+
+    if (!existing) {
+      return NextResponse.json({ error: 'Suborden no encontrada.' }, { status: 404 });
+    }
+
+    if (existing.status === 'SETTLED') {
+      return NextResponse.json(
+        { error: 'Esta suborden ya fue liquidada y cerrada por el taller origen.' },
+        { status: 409 }
+      );
+    }
+
     const body = (await request.json()) as {
       partnerReport?: string;
       partnerCost?: number | null;
-      partnerPhotos?: CompressedPhoto[];
+      partnerPhotos?: unknown;
       status?: SubOrderStatus;
     };
+
+    if (body.status !== undefined && !ALLOWED_PARTNER_STATUSES.has(body.status)) {
+      return NextResponse.json(
+        { error: 'Estado inválido para actualización del especialista.' },
+        { status: 400 }
+      );
+    }
+
+    let formattedCost: string | null | undefined = undefined;
+    if (body.partnerCost !== undefined) {
+      if (body.partnerCost === null) {
+        formattedCost = null;
+      } else if (
+        typeof body.partnerCost === 'number' &&
+        Number.isFinite(body.partnerCost) &&
+        body.partnerCost >= 0
+      ) {
+        formattedCost = body.partnerCost.toFixed(2);
+      } else {
+        return NextResponse.json(
+          { error: 'El costo inter-taller debe ser un valor numérico mayor o igual a 0.' },
+          { status: 400 }
+        );
+      }
+    }
+
+    let safePhotos: CompressedPhoto[] | undefined = undefined;
+    if (body.partnerPhotos !== undefined) {
+      const sanitized = sanitizePartnerPhotos(body.partnerPhotos);
+      if (!sanitized) {
+        return NextResponse.json(
+          { error: 'El formato de evidencias fotográficas es inválido.' },
+          { status: 400 }
+        );
+      }
+      safePhotos = sanitized;
+    }
 
     const [updated] = await db
       .update(subWorkOrders)
       .set({
-        ...(body.partnerReport !== undefined ? { partnerReport: body.partnerReport } : {}),
-        ...(body.partnerCost !== undefined
-          ? {
-              partnerCost:
-                typeof body.partnerCost === 'number' && Number.isFinite(body.partnerCost)
-                  ? body.partnerCost.toFixed(2)
-                  : null,
-            }
+        ...(body.partnerReport !== undefined
+          ? { partnerReport: String(body.partnerReport).slice(0, 4000) }
           : {}),
-        ...(body.partnerPhotos !== undefined ? { partnerPhotos: body.partnerPhotos } : {}),
+        ...(formattedCost !== undefined ? { partnerCost: formattedCost } : {}),
+        ...(safePhotos !== undefined ? { partnerPhotos: safePhotos } : {}),
         ...(body.status !== undefined ? { status: body.status } : {}),
         updatedAt: new Date(),
       })
@@ -117,10 +211,6 @@ export async function PATCH(
         partnerCost: subWorkOrders.partnerCost,
         partnerReport: subWorkOrders.partnerReport,
       });
-
-    if (!updated) {
-      return NextResponse.json({ error: 'Suborden no encontrada.' }, { status: 404 });
-    }
 
     return NextResponse.json({
       subOrder: {

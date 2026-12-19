@@ -17,7 +17,10 @@ interface OnboardingModalProps {
   currentProfile: WorkshopProfile;
   fiscalSettings: FiscalProfileSettings;
   onClose: () => void;
-  onApplyProfile: (profile: WorkshopProfile, fiscal: FiscalProfileSettings) => void;
+  onApplyProfile: (
+    profile: WorkshopProfile,
+    fiscal: FiscalProfileSettings
+  ) => Promise<void> | void;
 }
 
 const MODE_CARDS: Array<{
@@ -61,39 +64,59 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [selectedMode, setSelectedMode] = useState<WorkflowMode>(currentProfile.workflowMode);
   const [tradeName, setTradeName] = useState(currentProfile.tradeName);
   const [city, setCity] = useState(currentProfile.city);
+  const [whatsappPhone, setWhatsappPhone] = useState(currentProfile.whatsappPhone);
   const [ruc, setRuc] = useState(currentProfile.ruc);
   const [capabilities, setCapabilities] = useState(currentProfile.capabilities);
   const [legalName, setLegalName] = useState(fiscalSettings.legalName);
   const [taxRegime, setTaxRegime] = useState<TaxRegime | 'INFORMAL'>(fiscalSettings.taxRegime);
   const [isPublicListed, setIsPublicListed] = useState(fiscalSettings.isPublicListed);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Al cambiar el modo operativo se conservan el nombre, ciudad, WhatsApp y RUC reales del taller
   const handleModeChange = (mode: WorkflowMode) => {
     const preset = WORKSHOP_PRESETS[mode];
     setSelectedMode(mode);
-    setTradeName(preset.tradeName);
-    setCity(preset.city);
-    setRuc(preset.ruc);
     setCapabilities(preset.capabilities);
   };
 
-  const handleSave = () => {
-    const base = WORKSHOP_PRESETS[selectedMode];
-    onApplyProfile(
-      {
-        ...base,
-        tradeName: tradeName.trim() || base.tradeName,
-        city: city.trim() || base.city,
-        ruc: ruc.trim() || base.ruc,
-        capabilities,
-      },
-      {
-        legalName: legalName.trim(),
-        taxRegime,
-        sriEnabled: taxRegime !== 'INFORMAL',
-        isPublicListed,
-      }
-    );
-    onClose();
+  const handleSave = async () => {
+    const cleanTradeName = tradeName.trim();
+    if (!cleanTradeName) {
+      setErrorMsg('Ingresa el nombre comercial del taller.');
+      return;
+    }
+
+    setSaving(true);
+    setErrorMsg(null);
+
+    try {
+      const base = WORKSHOP_PRESETS[selectedMode];
+      await onApplyProfile(
+        {
+          ...base,
+          id: currentProfile.id,
+          tradeName: cleanTradeName,
+          city: city.trim() || currentProfile.city || 'Quito',
+          whatsappPhone: whatsappPhone.replace(/\D/g, '').slice(0, 20) || currentProfile.whatsappPhone,
+          ruc: ruc.replace(/\D/g, '').slice(0, 13),
+          capabilities,
+        },
+        {
+          legalName: legalName.trim() || cleanTradeName,
+          taxRegime,
+          sriEnabled: taxRegime !== 'INFORMAL',
+          isPublicListed,
+        }
+      );
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo guardar el perfil del taller.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -107,7 +130,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 Perfil del Taller y Datos Fiscales SRI
               </h2>
               <p className="text-xs text-slate-500">
-                Configura tu especialidad operativa y tus datos tributarios opcionales para Ecuador.
+                Configura tu especialidad operativa y tus datos tributarios para Ecuador (se sincronizan en la nube).
               </p>
             </div>
           </div>
@@ -122,6 +145,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         </div>
 
         <div className="overflow-y-auto px-5 py-5 space-y-6">
+          {errorMsg && (
+            <div className="px-3.5 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-800">
+              {errorMsg}
+            </div>
+          )}
+
           <div>
             <p className="text-xs font-semibold text-slate-700 mb-2.5">
               01. Dinámica operativa del negocio
@@ -159,7 +188,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Nombre comercial
+                  Nombre comercial *
                 </label>
                 <input
                   type="text"
@@ -179,14 +208,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Razón social (opcional)
+                  WhatsApp del taller
                 </label>
                 <input
-                  type="text"
-                  value={legalName}
-                  onChange={(e) => setLegalName(e.target.value)}
-                  placeholder="Ej. Servicios Automotrices Pichincha S.A.S."
-                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
+                  type="tel"
+                  value={whatsappPhone}
+                  onChange={(e) => setWhatsappPhone(e.target.value)}
+                  placeholder="0991234567"
+                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono"
                 />
               </div>
               <div>
@@ -195,10 +224,23 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 </label>
                 <input
                   type="text"
+                  maxLength={13}
                   value={ruc}
                   onChange={(e) => setRuc(e.target.value)}
-                  placeholder="1792847561001"
+                  placeholder="1790000000001"
                   className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Razón social (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={legalName}
+                  onChange={(e) => setLegalName(e.target.value)}
+                  placeholder="Ej. Centro Automotriz A&M S.A.S."
+                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
                 />
               </div>
             </div>
@@ -303,16 +345,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            disabled={saving}
             className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700"
           >
             Cancelar
           </button>
           <button
             type="button"
-            onClick={handleSave}
-            className="min-h-[44px] px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800"
+            onClick={() => void handleSave()}
+            disabled={saving}
+            className="min-h-[44px] px-5 py-2 rounded-lg bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 disabled:opacity-60"
           >
-            Guardar configuración
+            {saving ? 'Guardando en la nube...' : 'Guardar configuración'}
           </button>
         </div>
       </div>

@@ -1,9 +1,11 @@
+import type { FiscalProfileSettings } from '@/components/OnboardingModal';
 import { InventoryItemWithWarehouse } from '@/data/seedExtended';
 import {
   ApprovalState,
   BillingDocType,
   SubWorkOrder,
   WorkOrder,
+  WorkshopProfile,
 } from '@/types/autored';
 import {
   BillingDocumentRecord,
@@ -18,6 +20,46 @@ const UUID_REGEX =
 
 export function isValidUuid(value?: string | null): value is string {
   return Boolean(value && UUID_REGEX.test(value));
+}
+
+export class ApiRequestError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+  }
+}
+
+export function isUnauthorizedError(err: unknown): boolean {
+  return err instanceof ApiRequestError && err.status === 401;
+}
+
+export function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiRequestError && err.message.trim()) {
+    return err.message;
+  }
+  if (err instanceof Error && err.message.trim() && !err.message.startsWith('{')) {
+    return err.message;
+  }
+  return fallback;
+}
+
+export interface OrganizationProfileApiResponse {
+  organization: {
+    id: string;
+    tradeName: string;
+    legalName: string | null;
+    ruc: string | null;
+    taxRegime: TaxRegime;
+    city: string;
+    whatsappPhone: string;
+    isPublicListed: boolean;
+    isVerified: boolean;
+  };
+  profile: WorkshopProfile;
+  fiscalSettings: FiscalProfileSettings;
 }
 
 export interface OrdersApiResponse {
@@ -47,10 +89,60 @@ export interface SyncOrderDiffOptions {
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(text || `HTTP ${res.status}`);
+    let message = '';
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (typeof data?.error === 'string' && data.error.trim()) {
+        message = data.error.trim();
+      }
+    } catch {
+      const text = await res.text().catch(() => '');
+      message = text.trim();
+    }
+
+    if (!message) {
+      message =
+        res.status === 401
+          ? 'Tu sesión expiró. Vuelve a iniciar sesión.'
+          : res.status === 403
+            ? 'No tienes permisos para realizar esta acción.'
+            : `No se pudo completar la operación (HTTP ${res.status}).`;
+    }
+
+    throw new ApiRequestError(message, res.status);
   }
+
   return (await res.json()) as T;
+}
+
+export async function fetchOrganizationProfileFromDb(): Promise<OrganizationProfileApiResponse> {
+  const res = await fetch('/api/organization', { cache: 'no-store' });
+  return parseJsonOrThrow<OrganizationProfileApiResponse>(res);
+}
+
+export async function updateOrganizationProfileInDb(
+  profile: WorkshopProfile,
+  fiscal: FiscalProfileSettings
+): Promise<OrganizationProfileApiResponse> {
+  const res = await fetch('/api/organization', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      tradeName: profile.tradeName,
+      legalName: fiscal.legalName,
+      ruc: profile.ruc,
+      taxRegime: fiscal.taxRegime,
+      city: profile.city,
+      whatsappPhone: profile.whatsappPhone,
+      defaultWorkflow: profile.workflowMode,
+      defaultUsageUnit: profile.usageUnit,
+      specialties: profile.specialties,
+      sriEnabled: fiscal.sriEnabled,
+      isPublicListed: fiscal.isPublicListed,
+      capabilities: profile.capabilities,
+    }),
+  });
+  return parseJsonOrThrow<OrganizationProfileApiResponse>(res);
 }
 
 export async function fetchOrdersFromDb(
@@ -193,6 +285,7 @@ export async function syncOrderDiffToDb(
 
   const prevLineMap = new Map(prevOrder.commercialLines.map((l) => [l.id, l]));
   const addedLines = nextOrder.commercialLines.filter((l) => !prevLineMap.has(l.id));
+
   for (const line of addedLines) {
     await patchOrderInDb(nextOrder.id, {
       addLine: {
@@ -383,6 +476,7 @@ export async function createRfqInDb(
       vehicleReference: rfq.vehicleReference,
     }),
   });
+
   const data = await parseJsonOrThrow<{
     request: { id: string; createdAt?: string };
   }>(res);
@@ -415,9 +509,11 @@ export async function submitRfqOfferInDb(
       notes: offer.notes,
     }),
   });
+
   const data = await parseJsonOrThrow<{
     offer: PartsQuoteOffer;
   }>(res);
+
   return data.offer;
 }
 

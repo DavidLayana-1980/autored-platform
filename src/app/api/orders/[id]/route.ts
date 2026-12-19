@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import {
+  billingDocuments,
   commercialLineItems,
   internalOrderLedger,
   inventoryItems,
@@ -135,6 +136,46 @@ export async function PATCH(
       return NextResponse.json({ error: 'Estado de orden inválido.' }, { status: 400 });
     }
 
+    // Protección de integridad de caja: una orden entregada solo puede reabrirse/modificarse por el Dueño
+    if (
+      existing.status === 'DELIVERED' &&
+      !isOwner &&
+      (body.status !== undefined ||
+        body.addLine ||
+        body.updateLineApproval ||
+        body.addPayment ||
+        body.addSubOrder)
+    ) {
+      return NextResponse.json(
+        { error: 'Esta orden ya fue entregada. Solo el Dueño puede reabrirla o modificar montos.' },
+        { status: 403 }
+      );
+    }
+
+    // Si la orden ya tiene comprobante emitido, solo el Dueño puede alterar líneas comerciales
+    if ((body.addLine || body.updateLineApproval) && !isOwner) {
+      const [existingDoc] = await db
+        .select({ id: billingDocuments.id })
+        .from(billingDocuments)
+        .where(
+          and(
+            eq(billingDocuments.workOrderId, id),
+            eq(billingDocuments.organizationId, session.organizationId)
+          )
+        )
+        .limit(1);
+
+      if (existingDoc) {
+        return NextResponse.json(
+          {
+            error:
+              'Esta orden ya tiene un comprobante emitido. Solo el Dueño puede ajustar el presupuesto.',
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     // 1. Actualizar cabecera de la orden
     if (
       body.status !== undefined ||
@@ -223,6 +264,7 @@ export async function PATCH(
             )
           )
           .limit(1);
+
         if (ownedItem) {
           verifiedInventoryItemId = ownedItem.id;
         }
@@ -270,7 +312,7 @@ export async function PATCH(
         .update(commercialLineItems)
         .set({
           approvalState: body.updateLineApproval.approvalState,
-          approvedAt: new Date(),
+          approvedAt: body.updateLineApproval.approvalState === 'APPROVED' ? new Date() : null,
         })
         .where(
           and(
