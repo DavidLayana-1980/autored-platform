@@ -10,7 +10,7 @@ import {
   technicalRecords,
   workOrders,
 } from '@/db/schema';
-import type { CompressedPhoto, PartOrigin, TrafficLight } from '@/types/autored';
+import type { CompressedPhoto, PartOrigin, TrafficLight, UsageUnit } from '@/types/autored';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -22,7 +22,7 @@ interface OdometerAuditSummary {
   readingsCount: number;
   firstReading: number | null;
   latestReading: number | null;
-  unit: 'KM' | 'ENGINE_HOURS' | 'NONE';
+  unit: UsageUnit;
   inconsistencyDetail: string | null;
 }
 
@@ -55,7 +55,7 @@ function computeOdometerAudit(
   rows: Array<{
     date: Date;
     usageReading: number | null;
-    usageUnit: 'KM' | 'ENGINE_HOURS' | 'NONE';
+    usageUnit: UsageUnit;
   }>
 ): OdometerAuditSummary {
   const chronological = [...rows]
@@ -73,7 +73,7 @@ function computeOdometerAudit(
     };
   }
 
-  const unit = chronological[chronological.length - 1]?.usageUnit ?? 'KM';
+  const unit: UsageUnit = chronological[chronological.length - 1]?.usageUnit ?? 'KM';
 
   if (chronological.length === 1) {
     const only = chronological[0].usageReading ?? 0;
@@ -214,7 +214,6 @@ export async function GET(
 
     const now = new Date();
     const todayIso = now.toISOString().slice(0, 10);
-
     const activeWarranties: ActiveWarrantyItem[] = [];
     const distinctWorkshopIds = new Set<string>();
     const verifiedWorkshopIds = new Set<string>();
@@ -224,6 +223,7 @@ export async function GET(
       const isSealed =
         row.orderStatus === 'READY_FOR_PICKUP' || row.orderStatus === 'DELIVERED';
       if (isSealed) sealedVisitsCount += 1;
+
       distinctWorkshopIds.add(row.workshopId);
       if (row.workshopVerified) verifiedWorkshopIds.add(row.workshopId);
 
@@ -273,7 +273,7 @@ export async function GET(
       const rawPhotos = Array.isArray(row.receptionPhotos)
         ? (row.receptionPhotos as PassportPhoto[])
         : [];
-      // Respeta bandera privada por foto si fue desmarcada del pasaporte público
+
       const publicPhotos = rawPhotos
         .filter((p) => p && typeof p.url === 'string' && p.shareInPassport !== false)
         .map((p) => ({
@@ -311,7 +311,6 @@ export async function GET(
               }
             : null,
         approvedServices: entryApprovedItems,
-        // Retrocompatibilidad con consumidores previos
         installedParts: entryApprovedItems
           .filter((i) => i.lineType === 'PART')
           .map((p) => ({
@@ -326,7 +325,7 @@ export async function GET(
       techRows.map((r) => ({
         date: r.createdAt,
         usageReading: r.usageReading,
-        usageUnit: r.usageUnit,
+        usageUnit: r.usageUnit as UsageUnit,
       }))
     );
 

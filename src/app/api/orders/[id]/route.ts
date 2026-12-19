@@ -27,6 +27,8 @@ import type {
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
 const VALID_STATUSES = new Set<WorkOrderStatus>([
   'RECEIVED',
   'INSPECTING',
@@ -47,6 +49,12 @@ const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
   'CARD',
   'CREDIT_ACCOUNT',
 ]);
+
+function normalizeDateColumn(value?: string | null): string | null {
+  if (!value || typeof value !== 'string') return null;
+  const candidate = value.trim().slice(0, 10);
+  return ISO_DATE_REGEX.test(candidate) ? candidate : null;
+}
 
 function isSafePhotoUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -242,7 +250,7 @@ export async function PATCH(
             ? { assignedTechnician: body.assignedTechnician.trim() || 'Por asignar' }
             : {}),
           ...(body.nextServiceDate !== undefined
-            ? { nextServiceDate: body.nextServiceDate ? new Date(body.nextServiceDate) : null }
+            ? { nextServiceDate: normalizeDateColumn(body.nextServiceDate) }
             : {}),
           ...(body.nextServiceKm !== undefined
             ? {
