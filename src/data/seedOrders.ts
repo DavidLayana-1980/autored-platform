@@ -444,7 +444,7 @@ export const INITIAL_ORDERS: WorkOrder[] = [
   {
     id: 'wo-1045',
     orderNumber: 'LP-2026-089',
-    organizationId: 'org-latoneria-cuenca',
+    organizationId: 'org-enderezada-cuenca',
     workflowMode: 'STAGE_PIPELINE',
     status: 'IN_PROGRESS',
     stageName: 'Enderezada',

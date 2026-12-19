@@ -220,7 +220,7 @@ export const WORKSHOP_PRESETS: Record<string, WorkshopProfile> = {
     ],
   },
   STAGE_PIPELINE: {
-    id: 'org-latoneria-cuenca',
+    id: 'org-enderezada-cuenca',
     tradeName: 'Carrocería y Pintura Tomebamba',
     city: 'Cuenca',
     whatsappPhone: '593984512098',
