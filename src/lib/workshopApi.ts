@@ -3,16 +3,20 @@ import { InventoryItemWithWarehouse } from '@/data/seedExtended';
 import {
   ApprovalState,
   BillingDocType,
+  PrivateLibraryDoc,
   SubWorkOrder,
   WorkOrder,
   WorkshopProfile,
 } from '@/types/autored';
 import {
   BillingDocumentRecord,
+  FleetAccount,
+  InsuranceClaim,
   InventoryMovement,
   PartsQuoteOffer,
   PartsQuoteRequest,
   TaxRegime,
+  VerifiedWorkshopListing,
 } from '@/types/autored-extended';
 
 const UUID_REGEX =
@@ -83,6 +87,21 @@ export interface BillingApiResponse {
   documents: BillingDocumentRecord[];
 }
 
+export interface FleetsApiResponse {
+  organizationId: string;
+  fleets: FleetAccount[];
+}
+
+export interface InsuranceApiResponse {
+  organizationId: string;
+  claims: InsuranceClaim[];
+}
+
+export interface LibraryApiResponse {
+  organizationId: string;
+  docs: PrivateLibraryDoc[];
+}
+
 export interface SyncOrderDiffOptions {
   inventoryItemIdByLineId?: Record<string, string>;
 }
@@ -143,6 +162,12 @@ export async function updateOrganizationProfileInDb(
     }),
   });
   return parseJsonOrThrow<OrganizationProfileApiResponse>(res);
+}
+
+export async function fetchDirectoryWorkshopsFromDb(): Promise<VerifiedWorkshopListing[]> {
+  const res = await fetch('/api/directory', { cache: 'no-store' });
+  const data = await parseJsonOrThrow<{ workshops: VerifiedWorkshopListing[] }>(res);
+  return Array.isArray(data.workshops) ? data.workshops : [];
 }
 
 export async function fetchOrdersFromDb(
@@ -282,7 +307,6 @@ export async function syncOrderDiffToDb(
     basePayload.nextServiceKm = nextOrder.nextServiceKm ?? null;
   }
 
-  // Detectar cambios en Capa Técnica (diagnóstico, DTC, fotos, visibilidad e inspección semáforo)
   const prevInspectionMap = new Map(
     prevOrder.technical.inspectionItems.map((it) => [it.id, it])
   );
@@ -337,7 +361,6 @@ export async function syncOrderDiffToDb(
   const prevLineMap = new Map(prevOrder.commercialLines.map((l) => [l.id, l]));
   const nextLineIds = new Set(nextOrder.commercialLines.map((l) => l.id));
 
-  // Altas de líneas comerciales
   const addedLines = nextOrder.commercialLines.filter((l) => !prevLineMap.has(l.id));
   for (const line of addedLines) {
     await patchOrderInDb(nextOrder.id, {
@@ -354,7 +377,6 @@ export async function syncOrderDiffToDb(
     });
   }
 
-  // Eliminaciones de líneas comerciales (con reversión de Kardex en backend si corresponde)
   const removedLines = prevOrder.commercialLines.filter(
     (l) => !nextLineIds.has(l.id) && isValidUuid(l.id)
   );
@@ -364,7 +386,6 @@ export async function syncOrderDiffToDb(
     });
   }
 
-  // Cambios de estado de aprobación (ej. aprobación en mostrador)
   for (const line of nextOrder.commercialLines) {
     const prevLine = prevLineMap.get(line.id);
     if (prevLine && prevLine.approvalState !== line.approvalState && isValidUuid(line.id)) {
@@ -377,7 +398,6 @@ export async function syncOrderDiffToDb(
     }
   }
 
-  // Altas de pagos
   const prevPaymentIds = new Set(prevOrder.payments.map((p) => p.id));
   const addedPayments = nextOrder.payments.filter((p) => !prevPaymentIds.has(p.id));
   for (const payment of addedPayments) {
@@ -390,7 +410,6 @@ export async function syncOrderDiffToDb(
     });
   }
 
-  // Altas de subórdenes inter-taller
   const prevSubIds = new Set(prevOrder.subOrders.map((s) => s.id));
   const addedSubOrders = nextOrder.subOrders.filter((s) => !prevSubIds.has(s.id));
   for (const sub of addedSubOrders) {
@@ -621,6 +640,113 @@ export async function createBillingDocInDb(params: {
   });
   const data = await parseJsonOrThrow<{ document: BillingDocumentRecord }>(res);
   return data.document;
+}
+
+export async function fetchFleetsFromDb(): Promise<FleetsApiResponse> {
+  const res = await fetch('/api/fleets', { cache: 'no-store' });
+  return parseJsonOrThrow<FleetsApiResponse>(res);
+}
+
+export async function createFleetInDb(fleet: FleetAccount): Promise<FleetAccount> {
+  const res = await fetch('/api/fleets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'CREATE_FLEET',
+      companyName: fleet.companyName,
+      ruc: fleet.ruc,
+      managerName: fleet.managerName,
+      managerWhatsapp: fleet.managerWhatsapp,
+      creditDays: fleet.creditDays,
+    }),
+  });
+  const data = await parseJsonOrThrow<{ fleet: FleetAccount }>(res);
+  return data.fleet;
+}
+
+export async function addVehicleToFleetInDb(
+  fleetId: string,
+  vehicle: FleetAccount['vehicles'][number]
+): Promise<FleetAccount['vehicles'][number] | null> {
+  if (!isValidUuid(fleetId)) return null;
+  const res = await fetch('/api/fleets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'ADD_VEHICLE',
+      fleetId,
+      plate: vehicle.plateDisplay || vehicle.plateNormalized,
+      brand: vehicle.brand,
+      model: vehicle.model,
+      year: vehicle.year,
+      lastUsageReading: vehicle.lastUsageReading,
+      usageUnit: vehicle.usageUnit,
+    }),
+  });
+  const data = await parseJsonOrThrow<{ vehicle: FleetAccount['vehicles'][number] }>(res);
+  return data.vehicle;
+}
+
+export async function fetchInsuranceClaimsFromDb(): Promise<InsuranceApiResponse> {
+  const res = await fetch('/api/insurance', { cache: 'no-store' });
+  return parseJsonOrThrow<InsuranceApiResponse>(res);
+}
+
+export async function saveInsuranceClaimInDb(
+  claim: InsuranceClaim
+): Promise<InsuranceClaim | null> {
+  if (!isValidUuid(claim.workOrderId)) return null;
+  const res = await fetch('/api/insurance', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      workOrderId: claim.workOrderId,
+      claimMode: claim.claimMode,
+      insurerName: claim.insurerName,
+      policyNumber: claim.policyNumber,
+      claimNumber: claim.claimNumber,
+      adjusterName: claim.adjusterName,
+      adjusterPhone: claim.adjusterPhone,
+      status: claim.status,
+      approvedBudget: claim.approvedBudget,
+      deductibleAmount: claim.deductibleAmount,
+      insurerPaysAmount: claim.insurerPaysAmount,
+      affectedPanels: claim.affectedPanels,
+      notes: claim.notes,
+    }),
+  });
+  const data = await parseJsonOrThrow<{ claim: InsuranceClaim }>(res);
+  return data.claim;
+}
+
+export async function fetchLibraryDocsFromDb(): Promise<LibraryApiResponse> {
+  const res = await fetch('/api/library', { cache: 'no-store' });
+  return parseJsonOrThrow<LibraryApiResponse>(res);
+}
+
+export async function createLibraryDocInDb(
+  doc: PrivateLibraryDoc
+): Promise<PrivateLibraryDoc> {
+  const res = await fetch('/api/library', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: doc.title,
+      vehicleTag: doc.vehicleTag,
+      category: doc.category,
+      notes: doc.notes,
+    }),
+  });
+  const data = await parseJsonOrThrow<{ doc: PrivateLibraryDoc }>(res);
+  return data.doc;
+}
+
+export async function deleteLibraryDocInDb(docId: string): Promise<void> {
+  if (!isValidUuid(docId)) return;
+  const res = await fetch(`/api/library?id=${encodeURIComponent(docId)}`, {
+    method: 'DELETE',
+  });
+  await parseJsonOrThrow<unknown>(res);
 }
 
 export async function decideClientLineInDb(

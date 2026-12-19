@@ -35,19 +35,23 @@ import { VehiclePassportView } from '@/components/VehiclePassportView';
 import { VerifiedDirectoryView } from '@/components/VerifiedDirectoryView';
 import { WorkOrderDetail } from '@/components/WorkOrderDetail';
 import { ORDER_STATUS_LABELS, WORKSHOP_PRESETS } from '@/data/presets';
+import { InventoryItemWithWarehouse } from '@/data/seedExtended';
 import {
-  InventoryItemWithWarehouse,
-  VERIFIED_DIRECTORY_WORKSHOPS,
-} from '@/data/seedExtended';
-import {
+  addVehicleToFleetInDb,
   awardRfqOfferInDb,
   createBillingDocInDb,
+  createFleetInDb,
   createInventoryItemInDb,
+  createLibraryDocInDb,
   createOrderInDb,
   createRfqInDb,
   decideClientLineInDb,
   fetchBillingDocsFromDb,
+  fetchDirectoryWorkshopsFromDb,
+  fetchFleetsFromDb,
+  fetchInsuranceClaimsFromDb,
   fetchInventoryFromDb,
+  fetchLibraryDocsFromDb,
   fetchOrdersFromDb,
   fetchOrganizationProfileFromDb,
   fetchRfqsFromDb,
@@ -55,6 +59,7 @@ import {
   isUnauthorizedError,
   isValidUuid,
   registerInventoryPurchaseInDb,
+  saveInsuranceClaimInDb,
   submitPartnerSubOrderInDb,
   submitRfqOfferInDb,
   syncOrderDiffToDb,
@@ -149,6 +154,7 @@ export function AutoRedApp() {
   const [partsRfqs, setPartsRfqs] = useState<PartsQuoteRequest[]>([]);
   const [insuranceClaims, setInsuranceClaims] = useState<InsuranceClaim[]>([]);
   const [libraryDocs, setLibraryDocs] = useState<PrivateLibraryDoc[]>([]);
+  const [directoryWorkshops, setDirectoryWorkshops] = useState<VerifiedWorkshopListing[]>([]);
   const hydratedRef = useRef(false);
 
   const [route, setRoute] = useState<ActiveRoute>({ type: 'SECTION', section: 'ORDERS' });
@@ -190,7 +196,7 @@ export function AutoRedApp() {
     };
   }, []);
 
-  // Verificación de sesión + hidratación real desde PostgreSQL (sin parpadeo de datos semilla)
+  // Verificación de sesión + hidratación real desde PostgreSQL (todos los módulos en nube)
   useEffect(() => {
     let cancelled = false;
 
@@ -235,27 +241,28 @@ export function AutoRedApp() {
 
         const storageKey = `${STORAGE_KEY_PREFIX}_${confirmedUser.organizationId ?? confirmedUser.id}`;
 
-        // Cargar solo módulos auxiliares locales (flotas, siniestros, biblioteca privada)
-        try {
-          const raw = localStorage.getItem(storageKey);
-          if (raw && !cancelled) {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed.fleets)) setFleets(parsed.fleets);
-            if (Array.isArray(parsed.insuranceClaims)) setInsuranceClaims(parsed.insuranceClaims);
-            if (Array.isArray(parsed.libraryDocs)) setLibraryDocs(parsed.libraryDocs);
-          }
-        } catch {
-          // Ignorar caché local corrupta
-        }
-
         try {
           const isTech = confirmedUser.role === 'WORKSHOP_TECHNICIAN';
-          const [orgRes, ordersRes, inventoryRes, rfqRes, billingRes] = await Promise.all([
+          const [
+            orgRes,
+            ordersRes,
+            inventoryRes,
+            rfqRes,
+            billingRes,
+            fleetsRes,
+            claimsRes,
+            libraryRes,
+            directoryRes,
+          ] = await Promise.all([
             fetchOrganizationProfileFromDb(),
             fetchOrdersFromDb(),
             fetchInventoryFromDb(),
             isTech ? Promise.resolve(null) : fetchRfqsFromDb(),
             isTech ? Promise.resolve(null) : fetchBillingDocsFromDb(),
+            isTech ? Promise.resolve(null) : fetchFleetsFromDb(),
+            isTech ? Promise.resolve(null) : fetchInsuranceClaimsFromDb(),
+            fetchLibraryDocsFromDb(),
+            fetchDirectoryWorkshopsFromDb().catch(() => []),
           ]);
 
           if (cancelled) return;
@@ -294,6 +301,18 @@ export function AutoRedApp() {
           if (billingRes && Array.isArray(billingRes.documents)) {
             setBillingDocs(billingRes.documents);
           }
+          if (fleetsRes && Array.isArray(fleetsRes.fleets)) {
+            setFleets(fleetsRes.fleets);
+          }
+          if (claimsRes && Array.isArray(claimsRes.claims)) {
+            setInsuranceClaims(claimsRes.claims);
+          }
+          if (libraryRes && Array.isArray(libraryRes.docs)) {
+            setLibraryDocs(libraryRes.docs);
+          }
+          if (Array.isArray(directoryRes)) {
+            setDirectoryWorkshops(directoryRes);
+          }
         } catch (err) {
           if (cancelled) return;
           if (isUnauthorizedError(err)) {
@@ -312,6 +331,12 @@ export function AutoRedApp() {
               if (Array.isArray(parsed.movements)) setMovements(parsed.movements);
               if (Array.isArray(parsed.partsRfqs)) setPartsRfqs(parsed.partsRfqs);
               if (Array.isArray(parsed.billingDocs)) setBillingDocs(parsed.billingDocs);
+              if (Array.isArray(parsed.fleets)) setFleets(parsed.fleets);
+              if (Array.isArray(parsed.insuranceClaims)) setInsuranceClaims(parsed.insuranceClaims);
+              if (Array.isArray(parsed.libraryDocs)) setLibraryDocs(parsed.libraryDocs);
+              if (Array.isArray(parsed.directoryWorkshops)) {
+                setDirectoryWorkshops(parsed.directoryWorkshops);
+              }
             }
           } catch {
             // Mantener estado vacío
@@ -357,6 +382,7 @@ export function AutoRedApp() {
           partsRfqs,
           insuranceClaims,
           libraryDocs,
+          directoryWorkshops,
         })
       );
     } catch {
@@ -374,6 +400,7 @@ export function AutoRedApp() {
     partsRfqs,
     insuranceClaims,
     libraryDocs,
+    directoryWorkshops,
   ]);
 
   const userRole: WorkshopRole = sessionUser?.role ?? 'WORKSHOP_TECHNICIAN';
@@ -408,6 +435,11 @@ export function AutoRedApp() {
     setFiscalSettings(updated.fiscalSettings);
     setSelectedStage('ALL');
     showToast('success', 'Perfil del taller y datos SRI guardados en la nube.');
+
+    // Refrescar directorio público por si activó o desactivó visibilidad
+    void fetchDirectoryWorkshopsFromDb()
+      .then((list) => setDirectoryWorkshops(list))
+      .catch(() => {});
   };
 
   const pendingSyncCount = useMemo(() => orders.filter((o) => !o.synced).length, [orders]);
@@ -436,24 +468,39 @@ export function AutoRedApp() {
     }
 
     try {
-      const [orgRes, ordersRes, inventoryRes, rfqRes, billingRes] = await Promise.all([
+      const [
+        orgRes,
+        ordersRes,
+        inventoryRes,
+        rfqRes,
+        billingRes,
+        fleetsRes,
+        claimsRes,
+        libraryRes,
+        directoryRes,
+      ] = await Promise.all([
         fetchOrganizationProfileFromDb(),
         fetchOrdersFromDb(dbOrgId ?? undefined),
         fetchInventoryFromDb(dbOrgId ?? undefined),
         isTechnician ? Promise.resolve(null) : fetchRfqsFromDb(dbOrgId ?? undefined),
         isTechnician ? Promise.resolve(null) : fetchBillingDocsFromDb(),
+        isTechnician ? Promise.resolve(null) : fetchFleetsFromDb(),
+        isTechnician ? Promise.resolve(null) : fetchInsuranceClaimsFromDb(),
+        fetchLibraryDocsFromDb(),
+        fetchDirectoryWorkshopsFromDb().catch(() => []),
       ]);
       if (orgRes?.profile) setProfile(orgRes.profile);
       if (orgRes?.fiscalSettings) setFiscalSettings(orgRes.fiscalSettings);
       setOrders(ordersRes.orders);
       setInventoryItems(inventoryRes.items);
       setMovements(inventoryRes.movements);
-      if (rfqRes) {
-        setPartsRfqs(rfqRes.requests);
-      }
-      if (billingRes) {
-        setBillingDocs(billingRes.documents);
-      }
+      if (rfqRes) setPartsRfqs(rfqRes.requests);
+      if (billingRes) setBillingDocs(billingRes.documents);
+      if (fleetsRes) setFleets(fleetsRes.fleets);
+      if (claimsRes) setInsuranceClaims(claimsRes.claims);
+      if (libraryRes) setLibraryDocs(libraryRes.docs);
+      if (Array.isArray(directoryRes)) setDirectoryWorkshops(directoryRes);
+
       if (failedCount > 0) {
         showToast(
           'error',
@@ -515,12 +562,21 @@ export function AutoRedApp() {
 
     if (offlineMode || !previousOrder || !isValidUuid(updated.id)) return;
 
+    const deletedLines = previousOrder.commercialLines.length > updated.commercialLines.length;
+
     void syncOrderDiffToDb(previousOrder, updated)
-      .then((persisted) => {
+      .then(async (persisted) => {
         if (persisted) {
           setOrders((prev) =>
             prev.map((o) => (o.id === persisted.id ? { ...persisted, synced: true } : o))
           );
+        }
+        if (deletedLines) {
+          const invRes = await fetchInventoryFromDb(dbOrgId ?? undefined).catch(() => null);
+          if (invRes) {
+            setInventoryItems(invRes.items);
+            setMovements(invRes.movements);
+          }
         }
       })
       .catch((err) => {
@@ -941,13 +997,103 @@ export function AutoRedApp() {
     });
   };
 
+  /** Flotas corporativas en PostgreSQL */
+  const handleAddFleet = (fleet: FleetAccount) => {
+    if (isTechnician) return;
+    const tempId = fleet.id;
+    setFleets((prev) => [fleet, ...prev]);
+
+    if (offlineMode) return;
+
+    void createFleetInDb(fleet)
+      .then((persisted) => {
+        setFleets((prev) => prev.map((f) => (f.id === tempId ? persisted : f)));
+        showToast('success', `Flota "${persisted.companyName}" guardada en la nube.`);
+      })
+      .catch((err) => {
+        setFleets((prev) => prev.filter((f) => f.id !== tempId));
+        handleApiError(err, 'No se pudo guardar la cuenta de flota.');
+      });
+  };
+
+  const handleAddVehicleToFleet = (
+    fleetId: string,
+    vehicle: FleetAccount['vehicles'][number]
+  ) => {
+    if (isTechnician) return;
+    const previousFleet = fleets.find((f) => f.id === fleetId);
+    setFleets((prev) =>
+      prev.map((f) =>
+        f.id === fleetId ? { ...f, vehicles: [...f.vehicles, vehicle] } : f
+      )
+    );
+
+    if (offlineMode || !isValidUuid(fleetId)) return;
+
+    void addVehicleToFleetInDb(fleetId, vehicle)
+      .then(async () => {
+        const fresh = await fetchFleetsFromDb();
+        setFleets(fresh.fleets);
+        showToast('success', `Vehículo ${vehicle.plateDisplay} vinculado a la flota.`);
+      })
+      .catch((err) => {
+        if (previousFleet) {
+          setFleets((prev) => prev.map((f) => (f.id === fleetId ? previousFleet : f)));
+        }
+        handleApiError(err, 'No se pudo vincular el vehículo a la flota.');
+      });
+  };
+
+  /** Siniestros y aseguradoras en PostgreSQL */
   const handleSaveInsuranceClaim = (claim: InsuranceClaim) => {
+    if (isTechnician) return;
+    const previousClaim = insuranceClaims.find((c) => c.workOrderId === claim.workOrderId);
     setInsuranceClaims((prev) => {
       const exists = prev.some((c) => c.workOrderId === claim.workOrderId);
       return exists
         ? prev.map((c) => (c.workOrderId === claim.workOrderId ? claim : c))
         : [claim, ...prev];
     });
+
+    if (offlineMode || !isValidUuid(claim.workOrderId)) return;
+
+    void saveInsuranceClaimInDb(claim)
+      .then((persisted) => {
+        if (!persisted) return;
+        setInsuranceClaims((prev) =>
+          prev.map((c) => (c.workOrderId === persisted.workOrderId ? persisted : c))
+        );
+        showToast('success', 'Expediente de siniestro guardado en la nube.');
+      })
+      .catch((err) => {
+        setInsuranceClaims((prev) => {
+          if (previousClaim) {
+            return prev.map((c) =>
+              c.workOrderId === claim.workOrderId ? previousClaim : c
+            );
+          }
+          return prev.filter((c) => c.workOrderId !== claim.workOrderId);
+        });
+        handleApiError(err, 'No se pudo guardar el expediente de siniestro.');
+      });
+  };
+
+  /** Biblioteca técnica privada en PostgreSQL */
+  const handleAddLibraryDoc = (doc: PrivateLibraryDoc) => {
+    const tempId = doc.id;
+    setLibraryDocs((prev) => [doc, ...prev]);
+
+    if (offlineMode) return;
+
+    void createLibraryDocInDb(doc)
+      .then((persisted) => {
+        setLibraryDocs((prev) => prev.map((d) => (d.id === tempId ? persisted : d)));
+        showToast('success', 'Ficha guardada en la biblioteca técnica del taller.');
+      })
+      .catch((err) => {
+        setLibraryDocs((prev) => prev.filter((d) => d.id !== tempId));
+        handleApiError(err, 'No se pudo guardar la ficha en la biblioteca.');
+      });
   };
 
   const filteredOrders = useMemo(() => {
@@ -1060,7 +1206,7 @@ export function AutoRedApp() {
   const networkTabs: Array<{ id: NetworkTab; label: string; visible: boolean }> = [
     { id: 'SUBORDERS', label: `Subórdenes (${allSubOrders.length})`, visible: !isTechnician },
     { id: 'RFQ', label: `Almacenes RFQ (${partsRfqs.length})`, visible: !isTechnician },
-    { id: 'DIRECTORY', label: 'Directorio Verificado', visible: true },
+    { id: 'DIRECTORY', label: `Directorio (${directoryWorkshops.length})`, visible: true },
     { id: 'LIBRARY', label: 'Biblioteca Privada', visible: true },
   ];
 
@@ -1510,14 +1656,8 @@ export function AutoRedApp() {
             fleets={fleets}
             orders={orders}
             workshopName={displayTradeName}
-            onAddFleet={(fleet) => setFleets((prev) => [fleet, ...prev])}
-            onAddVehicleToFleet={(fleetId, vehicle) =>
-              setFleets((prev) =>
-                prev.map((f) =>
-                  f.id === fleetId ? { ...f, vehicles: [...f.vehicles, vehicle] } : f
-                )
-              )
-            }
+            onAddFleet={handleAddFleet}
+            onAddVehicleToFleet={handleAddVehicleToFleet}
             onOpenOrder={(orderId) => setRoute({ type: 'ORDER_DETAIL', orderId })}
           />
         )}
@@ -1623,7 +1763,7 @@ export function AutoRedApp() {
 
             {effectiveNetworkTab === 'DIRECTORY' && (
               <VerifiedDirectoryView
-                workshops={VERIFIED_DIRECTORY_WORKSHOPS}
+                workshops={directoryWorkshops}
                 orders={orders}
                 onDeriveFromDirectory={handleDeriveFromDirectory}
               />
@@ -1633,7 +1773,7 @@ export function AutoRedApp() {
               <PrivateLibraryView
                 workshopName={displayTradeName}
                 docs={libraryDocs}
-                onAddDoc={(doc) => setLibraryDocs((prev) => [doc, ...prev])}
+                onAddDoc={handleAddLibraryDoc}
               />
             )}
           </div>

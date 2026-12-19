@@ -21,8 +21,8 @@ import { GarageExpensesView } from '@/components/garage/GarageExpensesView';
 import { GaragePassportOrdersView } from '@/components/garage/GaragePassportOrdersView';
 import { GarageVaultAlertsView } from '@/components/garage/GarageVaultAlertsView';
 import { GarageVehiclesView } from '@/components/garage/GarageVehiclesView';
-import { VERIFIED_DIRECTORY_WORKSHOPS } from '@/data/seedExtended';
 import type { ApprovalState } from '@/types/autored';
+import type { VerifiedWorkshopListing } from '@/types/autored-extended';
 import type {
   GarageActiveWorkshopOrder,
   GarageAlert,
@@ -100,6 +100,7 @@ export const AutoRedGarageApp: React.FC = () => {
   const [passportRecords, setPassportRecords] = useState<GaragePassportRecord[]>([]);
   const [workshopOrders, setWorkshopOrders] = useState<GarageActiveWorkshopOrder[]>([]);
   const [bookings, setBookings] = useState<GarageBookingRequest[]>([]);
+  const [directoryWorkshops, setDirectoryWorkshops] = useState<VerifiedWorkshopListing[]>([]);
 
   const [section, setSection] = useState<GarageSection>('VEHICLES');
   const [selectedAssetId, setSelectedAssetId] = useState<string>('ALL');
@@ -129,7 +130,20 @@ export const AutoRedGarageApp: React.FC = () => {
     async (silent = false) => {
       setSyncing(true);
       try {
-        const res = await fetch('/api/garage/overview', { cache: 'no-store' });
+        const [res, dirRes] = await Promise.all([
+          fetch('/api/garage/overview', { cache: 'no-store' }),
+          fetch('/api/directory', { cache: 'no-store' }).catch(() => null),
+        ]);
+
+        if (dirRes && dirRes.ok) {
+          const dirData = (await dirRes.json().catch(() => ({}))) as {
+            workshops?: VerifiedWorkshopListing[];
+          };
+          if (Array.isArray(dirData.workshops)) {
+            setDirectoryWorkshops(dirData.workshops);
+          }
+        }
+
         if (res.status === 401 || res.status === 403) {
           router.replace('/login?next=/garage');
           return false;
@@ -849,7 +863,7 @@ export const AutoRedGarageApp: React.FC = () => {
             owner={owner}
             vehicles={vehicles}
             selectedAssetId={selectedAssetId}
-            workshops={VERIFIED_DIRECTORY_WORKSHOPS}
+            workshops={directoryWorkshops}
             bookings={bookings}
             onCreateBooking={(booking) => setBookings((prev) => [booking, ...prev])}
           />
