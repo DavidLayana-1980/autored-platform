@@ -1,6 +1,14 @@
 export type WorkflowMode = 'EXPRESS' | 'DIAGNOSTIC' | 'BENCH_COMPONENT' | 'STAGE_PIPELINE';
-export type AssetType = 'VEHICLE_LIGHT' | 'VEHICLE_HEAVY' | 'MOTORCYCLE' | 'MACHINERY' | 'STANDALONE_PART';
+
+export type AssetType =
+  | 'VEHICLE_LIGHT'
+  | 'VEHICLE_HEAVY'
+  | 'MOTORCYCLE'
+  | 'MACHINERY'
+  | 'STANDALONE_PART';
+
 export type UsageUnit = 'KM' | 'MILES' | 'ENGINE_HOURS' | 'NONE';
+
 export type WorkOrderStatus =
   | 'RECEIVED'
   | 'INSPECTING'
@@ -10,10 +18,15 @@ export type WorkOrderStatus =
   | 'DELIVERED';
 
 export type TrafficLight = 'GREEN' | 'YELLOW' | 'RED';
+
 export type PartOrigin = 'WORKSHOP_STOCK' | 'THIRD_PARTY_BOUGHT' | 'CUSTOMER_SUPPLIED';
+
 export type ApprovalState = 'PENDING' | 'APPROVED' | 'REJECTED';
+
 export type PaymentMethod = 'CASH' | 'BANK_TRANSFER' | 'DEUNA' | 'CARD' | 'CREDIT_ACCOUNT';
+
 export type SubOrderStatus = 'SENT' | 'IN_PROGRESS' | 'READY' | 'SETTLED';
+
 export type BillingDocType = 'PROFORMA' | 'INTERNAL_RECEIPT' | 'SRI_ELECTRONIC_INVOICE';
 
 export interface WorkshopCapabilities {
@@ -65,6 +78,7 @@ export interface CompressedPhoto {
   originalKb?: number;
   compressedKb: number;
   createdAt: string;
+  shareInPassport?: boolean;
 }
 
 export interface InspectionItem {

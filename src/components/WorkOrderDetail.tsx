@@ -6,12 +6,14 @@ import {
   ArrowLeft,
   Camera,
   Check,
+  CheckCircle2,
   Copy,
   ExternalLink,
   Eye,
   EyeOff,
   FileText,
   Lock,
+  Maximize2,
   MessageSquare,
   Package,
   Plus,
@@ -20,6 +22,7 @@ import {
   ShieldCheck,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import type { WorkshopRole } from '@/components/auth/TeamRolesModal';
 import { InsuranceClaimPanel } from '@/components/InsuranceClaimPanel';
@@ -31,7 +34,9 @@ import {
 } from '@/data/presets';
 import { InventoryItemWithWarehouse } from '@/data/seedExtended';
 import {
+  ApprovalState,
   CommercialLineItem,
+  CompressedPhoto,
   PartOrigin,
   PaymentMethod,
   SubWorkOrder,
@@ -45,6 +50,7 @@ import { compressWorkshopImage } from '@/utils/imageCompression';
 import {
   buildClientApprovalMessage,
   buildPartnerGuestLinkMessage,
+  buildWhatsAppUrl,
   formatNumberEc,
   formatUsd,
 } from '@/utils/whatsapp';
@@ -106,6 +112,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   const [activeTab, setActiveTab] = useState<DetailTab>('TECHNICAL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [compressing, setCompressing] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState<CompressedPhoto | null>(null);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const [newLineDesc, setNewLineDesc] = useState('');
@@ -138,6 +147,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
   const totalSubOrderCosts = order.subOrders.reduce((acc, s) => acc + (s.partnerCost ?? 0), 0);
   const estimatedMargin = approvedTotal - order.internalLedger.partsActualCost - totalSubOrderCosts;
 
+  const clientApprovalMessage = buildClientApprovalMessage(order, profile.tradeName);
+  const clientWhatsAppHref = buildWhatsAppUrl(order.customer.whatsappPhone, clientApprovalMessage);
+
   const copyText = (text: string, id: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(id);
@@ -165,6 +177,21 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
     });
   };
 
+  const handleSaveInspectionNote = (itemId: string) => {
+    onUpdateOrder({
+      ...order,
+      updatedAt: new Date().toISOString(),
+      technical: {
+        ...order.technical,
+        inspectionItems: order.technical.inspectionItems.map((it) =>
+          it.id === itemId ? { ...it, note: noteDraft.trim() || undefined } : it
+        ),
+      },
+    });
+    setEditingNoteId(null);
+    setNoteDraft('');
+  };
+
   const handleAddPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -176,13 +203,39 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         updatedAt: new Date().toISOString(),
         technical: {
           ...order.technical,
-          photos: [...order.technical.photos, compressed],
+          photos: [...order.technical.photos, { ...compressed, shareInPassport: true }],
         },
       });
     } finally {
       setCompressing(false);
       if (fileRef.current) fileRef.current.value = '';
     }
+  };
+
+  const handleTogglePhotoPassport = (photoId: string) => {
+    onUpdateOrder({
+      ...order,
+      updatedAt: new Date().toISOString(),
+      technical: {
+        ...order.technical,
+        photos: order.technical.photos.map((photo) =>
+          photo.id === photoId
+            ? { ...photo, shareInPassport: photo.shareInPassport === false }
+            : photo
+        ),
+      },
+    });
+  };
+
+  const handleDeletePhoto = (photoId: string) => {
+    onUpdateOrder({
+      ...order,
+      updatedAt: new Date().toISOString(),
+      technical: {
+        ...order.technical,
+        photos: order.technical.photos.filter((photo) => photo.id !== photoId),
+      },
+    });
   };
 
   const handleAddQuickCatalog = (code: string) => {
@@ -237,11 +290,31 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
     setNewLinePrice('');
   };
 
-  const handleDeleteLine = (lineId: string) => {
+  const handleToggleLineApproval = (line: CommercialLineItem) => {
     if (isTechnician) return;
+    const nextState: ApprovalState =
+      line.approvalState === 'APPROVED' ? 'PENDING' : 'APPROVED';
     onUpdateOrder({
       ...order,
-      commercialLines: order.commercialLines.filter((l) => l.id !== lineId),
+      commercialLines: order.commercialLines.map((l) =>
+        l.id === line.id
+          ? {
+              ...l,
+              approvalState: nextState,
+              approvedAt: nextState === 'APPROVED' ? new Date().toISOString() : undefined,
+            }
+          : l
+      ),
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleDeleteLine = (line: CommercialLineItem) => {
+    if (isTechnician) return;
+    if (line.approvalState === 'APPROVED' && !isOwner) return;
+    onUpdateOrder({
+      ...order,
+      commercialLines: order.commercialLines.filter((l) => l.id !== line.id),
       updatedAt: new Date().toISOString(),
     });
   };
@@ -365,7 +438,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               className="min-h-[44px] px-4 py-2 rounded-lg bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 flex items-center gap-2 whitespace-nowrap"
             >
               <MessageSquare className="w-4 h-4" />
-              Enlace Cliente (WhatsApp)
+              Enlace Cliente
             </button>
           )}
           <button
@@ -416,7 +489,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 key={st}
                 type="button"
                 onClick={() => handleStatusChange(st)}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap ${
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap ${
                   order.status === st
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-400'
@@ -447,7 +520,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         ))}
       </div>
 
-      {/* TAB 1: CAPA TÉCNICA + VOZ */}
+      {/* TAB 1: CAPA TÉCNICA + VOZ + INSPECCIÓN PERSISTENTE + FOTOS */}
       {effectiveTab === 'TECHNICAL' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 space-y-5">
@@ -495,9 +568,14 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-                <h3 className="text-base font-bold text-slate-900">Inspección Semáforo</h3>
-                <span className="text-xs text-slate-500">
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Inspección Semáforo</h3>
+                  <p className="text-xs text-slate-500">
+                    Se guarda automáticamente y aparece en el Pasaporte Técnico
+                  </p>
+                </div>
+                <span className="text-xs text-slate-600 font-medium shrink-0">
                   {order.technical.inspectionItems.filter((i) => i.condition === 'RED').length}{' '}
                   urgentes ·{' '}
                   {order.technical.inspectionItems.filter((i) => i.condition === 'YELLOW').length}{' '}
@@ -505,36 +583,80 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 </span>
               </div>
               <div className="divide-y divide-slate-100">
-                {order.technical.inspectionItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">{item.label}</p>
-                      <p className="text-xs text-slate-500">
-                        {item.systemGroup}
-                        {item.note ? ` · ${item.note}` : ''}
-                      </p>
+                {order.technical.inspectionItems.map((item) => {
+                  const isEditingNote = editingNoteId === item.id;
+                  return (
+                    <div key={item.id} className="px-5 py-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900">{item.label}</p>
+                          <p className="text-xs text-slate-500">
+                            {item.systemGroup}
+                            {item.note ? ` · ${item.note}` : ''}
+                          </p>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 shrink-0">
+                          {TRAFFIC_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => handleChecklistToggle(item.id, opt.value)}
+                              className={`min-h-[40px] px-3 py-1 rounded-md border text-xs font-semibold whitespace-nowrap ${
+                                item.condition === opt.value
+                                  ? opt.activeClass
+                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {isEditingNote ? (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={noteDraft}
+                            onChange={(e) => setNoteDraft(e.target.value)}
+                            placeholder="Detalle técnico (ej. pastillas al 20%, fuga leve)..."
+                            className="flex-1 min-h-[38px] px-3 rounded-lg border border-slate-300 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveInspectionNote(item.id)}
+                            className="min-h-[38px] px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold"
+                          >
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingNoteId(null);
+                              setNoteDraft('');
+                            }}
+                            className="min-h-[38px] px-2.5 rounded-lg border border-slate-200 text-xs text-slate-600"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        (item.condition !== 'GREEN' || item.note) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingNoteId(item.id);
+                              setNoteDraft(item.note ?? '');
+                            }}
+                            className="text-[11px] font-semibold text-blue-700 hover:underline"
+                          >
+                            {item.note ? 'Editar observación' : '+ Agregar observación técnica'}
+                          </button>
+                        )
+                      )}
                     </div>
-                    <div className="grid grid-cols-3 gap-1.5 shrink-0">
-                      {TRAFFIC_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => handleChecklistToggle(item.id, opt.value)}
-                          className={`min-h-[40px] px-3 py-1 rounded-md border text-xs font-semibold whitespace-nowrap ${
-                            item.condition === opt.value
-                              ? opt.activeClass
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -544,7 +666,9 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-base font-bold text-slate-900">Fotos de Evidencia</h3>
-                  <p className="text-xs text-slate-500">Compresión local automática</p>
+                  <p className="text-xs text-slate-500">
+                    Toca una foto para ampliar o elegir si va al Pasaporte
+                  </p>
                 </div>
                 <input
                   ref={fileRef}
@@ -558,7 +682,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   type="button"
                   onClick={() => fileRef.current?.click()}
                   disabled={compressing}
-                  className="min-h-[42px] px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+                  className="min-h-[42px] px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
                 >
                   <Camera className="w-4 h-4" />
                   {compressing ? 'Comprimiendo...' : 'Agregar foto'}
@@ -571,23 +695,77 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {order.technical.photos.map((photo) => (
-                    <div key={photo.id} className="border border-slate-200 rounded-lg overflow-hidden">
-                      <img
-                        src={photo.url}
-                        alt={photo.caption}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-44 object-cover bg-slate-100"
-                      />
-                      <div className="px-3 py-2 bg-slate-50 flex items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-800 font-medium truncate">{photo.caption}</span>
-                        <span className="font-mono text-slate-500 tabular-nums shrink-0">
-                          {photo.originalKb ? `${photo.originalKb}KB → ` : ''}
-                          {photo.compressedKb}KB
-                        </span>
+                  {order.technical.photos.map((photo) => {
+                    const visibleInPassport = photo.shareInPassport !== false;
+                    return (
+                      <div
+                        key={photo.id}
+                        className="border border-slate-200 rounded-lg overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setLightboxPhoto(photo)}
+                          className="relative block w-full group text-left"
+                          aria-label={`Ampliar ${photo.caption}`}
+                        >
+                          <img
+                            src={photo.url}
+                            alt={photo.caption}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-44 object-cover bg-slate-100"
+                          />
+                          <span className="absolute top-2 right-2 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[11px] font-medium flex items-center gap-1">
+                            <Maximize2 className="w-3 h-3" />
+                            Ampliar
+                          </span>
+                        </button>
+
+                        <div className="px-3 py-2 bg-slate-50 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="text-slate-800 font-medium truncate">
+                              {photo.caption}
+                            </span>
+                            <span className="font-mono text-slate-500 tabular-nums shrink-0">
+                              {photo.originalKb ? `${photo.originalKb}KB → ` : ''}
+                              {photo.compressedKb}KB
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePhotoPassport(photo.id)}
+                              className={`min-h-[34px] px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1.5 border ${
+                                visibleInPassport
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-slate-100 border-slate-300 text-slate-700'
+                              }`}
+                            >
+                              {visibleInPassport ? (
+                                <>
+                                  <Eye className="w-3.5 h-3.5" />
+                                  En Pasaporte
+                                </>
+                              ) : (
+                                <>
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                  Solo taller
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePhoto(photo.id)}
+                              aria-label="Eliminar foto"
+                              className="min-h-[34px] px-2.5 py-1 rounded-md text-[11px] font-semibold text-slate-500 hover:text-red-700 hover:bg-red-50 flex items-center gap-1"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Quitar
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -600,90 +778,128 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-8 space-y-5">
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
                     Presupuesto al Cliente (Capa 2A)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Repuestos de bodega descuentan Kardex al aprobar; terceros y cliente no
-                    descuadran stock.
+                    Repuestos de bodega descuentan Kardex; terceros y cliente no descuadran stock.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    copyText(buildClientApprovalMessage(order, profile.tradeName), 'wa-client')
-                  }
-                  className="min-h-[40px] px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-semibold hover:bg-emerald-100 flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  {copiedId === 'wa-client' ? (
-                    <Check className="w-4 h-4" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                  {copiedId === 'wa-client' ? 'Copiado WhatsApp' : 'Copiar WhatsApp'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={clientWhatsAppHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Enviar WhatsApp
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => copyText(clientApprovalMessage, 'wa-client')}
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {copiedId === 'wa-client' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {copiedId === 'wa-client' ? 'Copiado' : 'Copiar'}
+                  </button>
+                </div>
               </div>
 
-              <div className="divide-y divide-slate-100">
-                {order.commercialLines.map((line) => (
-                  <div
-                    key={line.id}
-                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <p className="text-sm font-semibold text-slate-900">{line.description}</p>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span>
-                          {line.lineType === 'LABOR'
-                            ? 'Mano de obra'
-                            : line.lineType === 'SUBCONTRACT_RESALE'
-                              ? 'Servicio especializado'
-                              : line.partOrigin
-                                ? PART_ORIGIN_META[line.partOrigin].label
-                                : 'Repuesto'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {line.warrantyMonths > 0
-                            ? `Garantía ${line.warrantyMonths} meses`
-                            : 'Sin garantía pieza'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span
-                          className={
-                            line.approvalState === 'APPROVED'
-                              ? 'text-emerald-700 font-semibold'
-                              : line.approvalState === 'REJECTED'
-                                ? 'text-red-700 font-semibold'
-                                : 'text-amber-700 font-semibold'
-                          }
-                        >
-                          {line.approvalState === 'APPROVED'
-                            ? 'Aprobado'
-                            : line.approvalState === 'REJECTED'
-                              ? 'Rechazado'
-                              : 'Pendiente'}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                      <span className="text-sm font-mono font-bold text-slate-900 tabular-nums">
-                        {formatUsd(line.quantity * line.unitPrice)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteLine(line.id)}
-                        aria-label="Eliminar ítem"
-                        className="min-h-[40px] min-w-[40px] rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center"
+              {order.commercialLines.length === 0 ? (
+                <div className="px-5 py-8 text-center text-sm text-slate-500">
+                  Aún no hay ítems en el presupuesto. Agrega desde bodega, catálogo rápido o el
+                  formulario manual.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {order.commercialLines.map((line) => {
+                    const canDelete = isOwner || line.approvalState !== 'APPROVED';
+                    return (
+                      <div
+                        key={line.id}
+                        className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                        <div className="space-y-0.5 min-w-0">
+                          <p className="text-sm font-semibold text-slate-900">{line.description}</p>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span>
+                              {line.lineType === 'LABOR'
+                                ? 'Mano de obra'
+                                : line.lineType === 'SUBCONTRACT_RESALE'
+                                  ? 'Servicio especializado'
+                                  : line.partOrigin
+                                    ? PART_ORIGIN_META[line.partOrigin].label
+                                    : 'Repuesto'}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {line.warrantyMonths > 0
+                                ? `Garantía ${line.warrantyMonths} meses`
+                                : 'Sin garantía pieza'}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                line.approvalState === 'APPROVED'
+                                  ? 'text-emerald-700 font-semibold'
+                                  : line.approvalState === 'REJECTED'
+                                    ? 'text-red-700 font-semibold'
+                                    : 'text-amber-700 font-semibold'
+                              }
+                            >
+                              {line.approvalState === 'APPROVED'
+                                ? 'Aprobado'
+                                : line.approvalState === 'REJECTED'
+                                  ? 'Rechazado'
+                                  : 'Pendiente'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                          <span className="text-sm font-mono font-bold text-slate-900 tabular-nums mr-1">
+                            {formatUsd(line.quantity * line.unitPrice)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleLineApproval(line)}
+                            className={`min-h-[38px] px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
+                              line.approvalState === 'APPROVED'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                            }`}
+                            title={
+                              line.approvalState === 'APPROVED'
+                                ? 'Marcar como pendiente'
+                                : 'Aprobar en mostrador'
+                            }
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {line.approvalState === 'APPROVED' ? 'Aprobado' : 'Aprobar'}
+                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLine(line)}
+                              aria-label="Eliminar ítem"
+                              title="Eliminar ítem"
+                              className="min-h-[38px] min-w-[38px] rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Despachar repuesto desde bodega (Stock Taller -> Kardex) */}
               <div className="px-5 py-4 bg-blue-50/40 border-t border-slate-200 space-y-2.5">
@@ -691,24 +907,30 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   <Package className="w-3.5 h-3.5 text-blue-700" />
                   Despachar desde bodega propia (descuenta Kardex al instante)
                 </p>
-                <div className="flex flex-wrap gap-2">
-                  {inventoryItems
-                    .filter((i) => i.stockOnHand > 0)
-                    .map((inv) => (
-                      <button
-                        key={inv.id}
-                        type="button"
-                        onClick={() => onAddInventoryPartToOrder(order.id, inv)}
-                        className="min-h-[38px] px-3 py-1 rounded-lg bg-white border border-blue-200 text-xs font-medium text-slate-800 hover:border-blue-600 flex items-center gap-1.5"
-                      >
-                        <Plus className="w-3.5 h-3.5 text-blue-700" />
-                        <span>{inv.name}</span>
-                        <span className="font-mono text-slate-500 tabular-nums">
-                          ({inv.stockOnHand} {inv.unit}) · {formatUsd(inv.salePrice)}
-                        </span>
-                      </button>
-                    ))}
-                </div>
+                {inventoryItems.filter((i) => i.stockOnHand > 0).length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Sin ítems con stock disponible en Bodega. Regístralos en la sección Inventario.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {inventoryItems
+                      .filter((i) => i.stockOnHand > 0)
+                      .map((inv) => (
+                        <button
+                          key={inv.id}
+                          type="button"
+                          onClick={() => onAddInventoryPartToOrder(order.id, inv)}
+                          className="min-h-[38px] px-3 py-1 rounded-lg bg-white border border-blue-200 text-xs font-medium text-slate-800 hover:border-blue-600 flex items-center gap-1.5"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-blue-700" />
+                          <span>{inv.name}</span>
+                          <span className="font-mono text-slate-500 tabular-nums">
+                            ({inv.stockOnHand} {inv.unit}) · {formatUsd(inv.salePrice)}
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                )}
               </div>
 
               {/* Catálogo rápido de servicios */}
@@ -762,6 +984,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   <input
                     type="number"
                     step="0.01"
+                    min="0"
                     value={newLinePrice}
                     onChange={(e) => setNewLinePrice(e.target.value)}
                     disabled={newLineType === 'PART' && newPartOrigin === 'CUSTOMER_SUPPLIED'}
@@ -850,6 +1073,16 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 onSubmit={handleRegisterPayment}
                 className="pt-3 border-t border-slate-200 space-y-2.5"
               >
+                {balanceDue > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPayAmount(balanceDue.toFixed(2))}
+                    className="w-full min-h-[36px] px-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold hover:bg-emerald-100"
+                  >
+                    Completar saldo exacto ({formatUsd(balanceDue)})
+                  </button>
+                )}
+
                 <select
                   value={payMethod}
                   onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
@@ -865,6 +1098,7 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                   <input
                     type="number"
                     step="0.01"
+                    min="0.01"
                     value={payAmount}
                     onChange={(e) => setPayAmount(e.target.value)}
                     placeholder="Monto USD"
@@ -912,78 +1146,93 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
                 </p>
               </div>
             ) : (
-              order.subOrders.map((sub) => (
-                <div key={sub.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="text-xs text-slate-500">
-                        <strong className="text-slate-900">{sub.partnerName}</strong> ·{' '}
-                        {sub.status === 'READY' ? 'Listo para retiro' : 'En proceso'}
-                      </p>
-                      <h3 className="text-base font-bold text-slate-900 mt-1">
-                        {sub.componentDescription}
-                      </h3>
+              order.subOrders.map((sub) => {
+                const subMessage = buildPartnerGuestLinkMessage(order, sub, profile.tradeName);
+                const subWhatsAppHref = buildWhatsAppUrl(sub.partnerWhatsapp, subMessage);
+                return (
+                  <div
+                    key={sub.id}
+                    className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="text-xs text-slate-500">
+                          <strong className="text-slate-900">{sub.partnerName}</strong> ·{' '}
+                          {sub.status === 'READY'
+                            ? 'Listo para retiro'
+                            : sub.status === 'SETTLED'
+                              ? 'Liquidado'
+                              : 'En proceso'}
+                        </p>
+                        <h3 className="text-base font-bold text-slate-900 mt-1">
+                          {sub.componentDescription}
+                        </h3>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-[11px] text-slate-500">Costo inter-taller (privado)</p>
+                        <p className="text-lg font-mono font-bold text-slate-900 tabular-nums">
+                          {sub.partnerCost !== null ? formatUsd(sub.partnerCost) : 'Por cotizar'}
+                        </p>
+                      </div>
                     </div>
-                    <div className="text-right">
-                      <p className="text-[11px] text-slate-500">Costo inter-taller (privado)</p>
-                      <p className="text-lg font-mono font-bold text-slate-900 tabular-nums">
-                        {sub.partnerCost !== null ? formatUsd(sub.partnerCost) : 'Por cotizar'}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3">
-                    {sub.technicalBrief}
-                  </p>
-                  <div className="text-xs text-slate-600 flex items-center gap-1.5">
-                    {sub.hideCustomerIdentity ? (
-                      <>
-                        <EyeOff className="w-3.5 h-3.5 text-blue-700" />
-                        <span className="text-blue-800 font-medium">
-                          Identidad del cliente final oculta
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Datos del cliente visibles al especialista</span>
-                      </>
-                    )}
-                  </div>
-                  {sub.partnerReport && (
-                    <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-950">
-                      <p className="font-semibold mb-0.5">Reporte del especialista:</p>
-                      <p>{sub.partnerReport}</p>
-                    </div>
-                  )}
-                  <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => onOpenPartnerGuestPreview(order.id, sub.id)}
-                      className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      Abrir Guest Link (Taller B)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyText(
-                          buildPartnerGuestLinkMessage(order, sub, profile.tradeName),
-                          `sub-${sub.id}`
-                        )
-                      }
-                      className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 flex items-center gap-1.5"
-                    >
-                      {copiedId === `sub-${sub.id}` ? (
-                        <Check className="w-3.5 h-3.5" />
+                    <p className="text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                      {sub.technicalBrief}
+                    </p>
+                    <div className="text-xs text-slate-600 flex items-center gap-1.5">
+                      {sub.hideCustomerIdentity ? (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5 text-blue-700" />
+                          <span className="text-blue-800 font-medium">
+                            Identidad del cliente final oculta
+                          </span>
+                        </>
                       ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                        <>
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Datos del cliente visibles al especialista</span>
+                        </>
                       )}
-                      {copiedId === `sub-${sub.id}` ? 'Copiado' : 'Copiar WhatsApp'}
-                    </button>
+                    </div>
+                    {sub.partnerReport && (
+                      <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-950">
+                        <p className="font-semibold mb-0.5">Reporte del especialista:</p>
+                        <p>{sub.partnerReport}</p>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+                      <a
+                        href={subWhatsAppHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[42px] px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1.5"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Enviar WhatsApp
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPartnerGuestPreview(order.id, sub.id)}
+                        className="min-h-[42px] px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Vista Guest Link
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyText(subMessage, `sub-${sub.id}`)}
+                        className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 flex items-center gap-1.5"
+                      >
+                        {copiedId === `sub-${sub.id}` ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedId === `sub-${sub.id}` ? 'Copiado' : 'Copiar'}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
@@ -1084,7 +1333,6 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               </div>
             </div>
           </div>
-
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex items-center gap-2">
               <FileText className="w-4 h-4 text-slate-600" />
@@ -1113,6 +1361,37 @@ export const WorkOrderDetail: React.FC<WorkOrderDetailProps> = ({
               }
               placeholder="Referencias de compra / proveedores..."
               className="w-full p-3 rounded-lg border border-slate-300 text-sm"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox de fotos en pantalla completa */}
+      {lightboxPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4"
+          onClick={() => setLightboxPhoto(null)}
+        >
+          <div
+            className="max-w-3xl w-full bg-slate-900 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 flex items-center justify-between gap-3 border-b border-slate-800">
+              <p className="text-sm font-semibold text-white truncate">{lightboxPhoto.caption}</p>
+              <button
+                type="button"
+                onClick={() => setLightboxPhoto(null)}
+                aria-label="Cerrar vista ampliada"
+                className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-800 text-white hover:bg-slate-700 flex items-center justify-center"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={lightboxPhoto.url}
+              alt={lightboxPhoto.caption}
+              referrerPolicy="no-referrer"
+              className="w-full max-h-[75vh] object-contain bg-black"
             />
           </div>
         </div>

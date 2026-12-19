@@ -5,8 +5,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   FileCheck2,
   MessageSquare,
+  Share2,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -17,7 +19,7 @@ import type {
   GaragePassportRecord,
   GarageVehicle,
 } from '@/types/garage';
-import { formatUsd } from '@/utils/whatsapp';
+import { buildWhatsAppUrl, formatNumberEc, formatUsd, getAppBaseUrl } from '@/utils/whatsapp';
 
 interface GaragePassportOrdersViewProps {
   vehicles: GarageVehicle[];
@@ -66,8 +68,16 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
     [passportRecords, selectedAssetId, vehicleByAssetId]
   );
 
-  const selectedVehicle =
-    selectedAssetId !== 'ALL' ? vehicleByAssetId.get(selectedAssetId) : undefined;
+  const shareableVehicles = useMemo(
+    () =>
+      vehicles.filter(
+        (v) =>
+          v.isActive &&
+          Boolean(v.passportToken) &&
+          (selectedAssetId === 'ALL' || v.assetId === selectedAssetId)
+      ),
+    [vehicles, selectedAssetId]
+  );
 
   const handleCopyText = async (key: string, value: string) => {
     try {
@@ -79,6 +89,8 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
     }
   };
 
+  const baseUrl = getAppBaseUrl();
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -87,54 +99,106 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
             Pasaporte Técnico y Presupuestos
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Historial técnico verificado (sin precios) y aprobación directa de órdenes con talleres de la red.
+            Historial técnico verificado (sin precios), Modo Venta Segura y aprobación directa de
+            órdenes con talleres de la red.
           </p>
         </div>
-
-        {selectedVehicle && (
-          <button
-            type="button"
-            onClick={() =>
-              handleCopyText(
-                `pass-${selectedVehicle.id}`,
-                `https://autored.ec/p/${selectedVehicle.passportToken}`
-              )
-            }
-            className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-2 self-start sm:self-auto"
-          >
-            {copiedKey === `pass-${selectedVehicle.id}` ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-700" />
-                Enlace de Pasaporte copiado
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4 text-blue-700" />
-                Compartir Pasaporte ({selectedVehicle.plateDisplay})
-              </>
-            )}
-          </button>
-        )}
       </div>
 
-      {/* Nota explícita de aislamiento B2C <-> B2B */}
-      <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-slate-600">
-        <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-        <p>
-          <strong className="text-slate-900">Privacidad bidireccional activa:</strong> aquí ves
-          únicamente tu historial técnico verificado (Capa 1) y el presupuesto acordado contigo
-          (Capa 2A). Tus gastos privados y bóveda de Garage jamás son visibles para el taller, ni los
-          costos internos del taller se mezclan con tu cuenta.
-        </p>
-      </div>
+      {/* Bloque Modo Venta Segura (Compraventa Ecuador) */}
+      {shareableVehicles.length > 0 && (
+        <section className="bg-slate-950 text-white rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-semibold text-blue-300">
+                <ShieldCheck className="w-4 h-4" />
+                <span>Modo Venta Segura · Respaldo para Compraventa en Ecuador</span>
+              </div>
+              <h2 className="text-base font-bold text-white">
+                Comparte el Pasaporte Técnico Verificado con posibles compradores
+              </h2>
+              <p className="text-xs text-slate-300 max-w-2xl">
+                Incluye auditoría automática de odómetro, garantías vigentes, trabajos aprobados y
+                versión imprimible en PDF. Tus gastos privados y bóveda de documentos jamás se
+                muestran.
+              </p>
+            </div>
+          </div>
 
-      {/* Bloque 1: Órdenes y presupuestos activos en talleres de la red (Capa 2A) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {shareableVehicles.map((v) => {
+              const publicPassportUrl = `${baseUrl}/p/${v.passportToken}`;
+              const waMessage = [
+                `Hola, te comparto el Pasaporte Técnico Verificado en AutoRed de mi ${v.brand} ${v.model} ${v.year} (Placa ${v.plateDisplay}):`,
+                `Puedes revisar el historial de mantenimientos, consistencia de kilometraje y garantías vigentes aquí:`,
+                publicPassportUrl,
+              ].join('\n');
+              const waHref = buildWhatsAppUrl(null, waMessage);
+
+              return (
+                <div
+                  key={v.id}
+                  className="bg-white/10 border border-white/15 rounded-xl p-4 flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <p className="font-mono text-sm font-bold text-white">
+                      {v.plateDisplay} · <span className="font-sans">{v.nickname}</span>
+                    </p>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      {v.brand} {v.model} {v.year}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={publicPassportUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] px-3 rounded-lg bg-white text-slate-950 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Abrir certificado / PDF
+                    </a>
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 inline-flex items-center gap-1.5"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      WhatsApp
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(`pass-${v.id}`, publicPassportUrl)}
+                      className="min-h-[38px] px-3 rounded-lg border border-white/25 text-white text-xs font-semibold hover:bg-white/10 inline-flex items-center gap-1.5"
+                    >
+                      {copiedKey === `pass-${v.id}` ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-300" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar enlace
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Bloque 1: Órdenes activas en talleres con aprobación directa */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-slate-950">
-            Órdenes y presupuestos en taller ({filteredOrders.length})
+          <h2 className="text-base font-bold text-slate-950 flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-blue-700" />
+            Presupuestos y órdenes en talleres ({filteredOrders.length})
           </h2>
-          <span className="text-xs text-slate-500">Aprueba o rechaza cada ítem con un toque</span>
         </div>
 
         {filteredOrders.length === 0 ? (
@@ -160,6 +224,8 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
                   ? 'Ya respondí todos los ítems del presupuesto.'
                   : `Tengo ${pendingCount} ítem(s) pendiente(s) por consultar.`,
               ].join('\n');
+
+              const workshopWaHref = buildWhatsAppUrl(order.workshopWhatsapp, whatsappReply);
 
               return (
                 <div
@@ -195,7 +261,7 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
                         <p className="text-xs text-slate-500 mt-0.5">
                           {vehicle.brand} {vehicle.model} {vehicle.year}
                           {order.usageReading
-                            ? ` · ${order.usageReading.toLocaleString('es-EC')} ${
+                            ? ` · ${formatNumberEc(order.usageReading)} ${
                                 order.usageUnit === 'ENGINE_HOURS' ? 'hrs' : 'km'
                               }`
                             : ''}
@@ -203,23 +269,34 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleCopyText(`wa-${order.id}`, whatsappReply)}
-                      className="min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 flex items-center gap-1.5 self-start sm:self-auto"
-                    >
-                      {copiedKey === `wa-${order.id}` ? (
-                        <>
-                          <Check className="w-4 h-4 text-emerald-700" />
-                          Mensaje copiado
-                        </>
-                      ) : (
-                        <>
-                          <MessageSquare className="w-4 h-4 text-emerald-700" />
-                          Responder por WhatsApp
-                        </>
-                      )}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                      <a
+                        href={workshopWaHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[42px] px-3.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1.5"
+                      >
+                        <MessageSquare className="w-4 h-4" />
+                        Abrir WhatsApp
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(`wa-${order.id}`, whatsappReply)}
+                        className="min-h-[42px] px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5"
+                      >
+                        {copiedKey === `wa-${order.id}` ? (
+                          <>
+                            <Check className="w-4 h-4 text-emerald-700" />
+                            Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-4 h-4" />
+                            Copiar
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Diagnóstico técnico compartido */}
@@ -227,7 +304,9 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
                     <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
                       Diagnóstico del taller
                     </p>
-                    <p className="text-sm text-slate-900">{order.technicalDiagnosis}</p>
+                    <p className="text-sm text-slate-900">
+                      {order.technicalDiagnosis || order.customerComplaint || 'En evaluación técnica.'}
+                    </p>
                     {order.dtcCodes.length > 0 && (
                       <p className="text-xs font-mono text-amber-800">
                         Códigos OBD2: {order.dtcCodes.join(' · ')}
@@ -273,7 +352,6 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
                             <span className="text-sm font-mono font-bold text-slate-950 tabular-nums">
                               {formatUsd(lineTotal)}
                             </span>
-
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -365,7 +443,7 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
                     </div>
                     {rec.usageReading && (
                       <span className="text-xs font-mono font-semibold text-slate-700 tabular-nums">
-                        {rec.usageReading.toLocaleString('es-EC')}{' '}
+                        {formatNumberEc(rec.usageReading)}{' '}
                         {rec.usageUnit === 'ENGINE_HOURS' ? 'hrs' : 'km'}
                       </span>
                     )}
@@ -382,7 +460,7 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
                   {rec.installedParts.length > 0 && (
                     <div className="pt-2 border-t border-slate-100 space-y-1">
                       <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
-                        Repuestos instalados y garantía
+                        Trabajos, repuestos y garantía
                       </p>
                       <ul className="space-y-1">
                         {rec.installedParts.map((part, idx) => (
@@ -392,7 +470,7 @@ export const GaragePassportOrdersView: React.FC<GaragePassportOrdersViewProps> =
                           >
                             <span>{part.description}</span>
                             <span className="text-slate-500">
-                              {part.origin ? PART_ORIGIN_META[part.origin].shortLabel : 'Repuesto'}{' '}
+                              {part.origin ? PART_ORIGIN_META[part.origin].shortLabel : 'Servicio'}{' '}
                               ·{' '}
                               {part.warrantyMonths > 0
                                 ? `${part.warrantyMonths} meses garantía`

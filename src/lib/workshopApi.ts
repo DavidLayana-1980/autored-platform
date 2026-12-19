@@ -240,6 +240,7 @@ export async function patchOrderInDb(
 ): Promise<{
   ok?: boolean;
   createdLine?: { id: string } | null;
+  removedLineId?: string | null;
   createdPayment?: { id: string } | null;
   createdSubOrder?: { id: string; guestToken?: string } | null;
 } | null> {
@@ -254,7 +255,7 @@ export async function patchOrderInDb(
 
 /**
  * Envía a PostgreSQL los cambios entre prevOrder y nextOrder usando el contrato
- * exacto de PATCH /api/orders/[id] (cabecera, técnica, ledger y altas de líneas/pagos/subórdenes).
+ * exacto de PATCH /api/orders/[id] (cabecera, técnica + semáforo, ledger y altas/bajas de líneas, pagos y subórdenes).
  */
 export async function syncOrderDiffToDb(
   prevOrder: WorkOrder,
@@ -263,29 +264,81 @@ export async function syncOrderDiffToDb(
 ): Promise<WorkOrder | null> {
   if (!isValidUuid(nextOrder.id)) return null;
 
-  await patchOrderInDb(nextOrder.id, {
-    status: nextOrder.status,
-    stageName: nextOrder.stageName ?? null,
-    assignedTechnician: nextOrder.assignedTechnician,
-    nextServiceDate: nextOrder.nextServiceDate ?? null,
-    nextServiceKm: nextOrder.nextServiceKm ?? null,
-    technical: {
+  const basePayload: Record<string, unknown> = {};
+
+  if (prevOrder.status !== nextOrder.status) {
+    basePayload.status = nextOrder.status;
+  }
+  if ((prevOrder.stageName ?? null) !== (nextOrder.stageName ?? null)) {
+    basePayload.stageName = nextOrder.stageName ?? null;
+  }
+  if (prevOrder.assignedTechnician !== nextOrder.assignedTechnician) {
+    basePayload.assignedTechnician = nextOrder.assignedTechnician;
+  }
+  if ((prevOrder.nextServiceDate ?? null) !== (nextOrder.nextServiceDate ?? null)) {
+    basePayload.nextServiceDate = nextOrder.nextServiceDate ?? null;
+  }
+  if ((prevOrder.nextServiceKm ?? null) !== (nextOrder.nextServiceKm ?? null)) {
+    basePayload.nextServiceKm = nextOrder.nextServiceKm ?? null;
+  }
+
+  // Detectar cambios en Capa Técnica (diagnóstico, DTC, fotos, visibilidad e inspección semáforo)
+  const prevInspectionMap = new Map(
+    prevOrder.technical.inspectionItems.map((it) => [it.id, it])
+  );
+  const changedInspectionItems = nextOrder.technical.inspectionItems
+    .filter((it) => {
+      if (!isValidUuid(it.id)) return false;
+      const prev = prevInspectionMap.get(it.id);
+      return !prev || prev.condition !== it.condition || (prev.note ?? '') !== (it.note ?? '');
+    })
+    .map((it) => ({
+      id: it.id,
+      condition: it.condition,
+      note: it.note ?? '',
+    }));
+
+  const technicalChanged =
+    prevOrder.technical.customerComplaint !== nextOrder.technical.customerComplaint ||
+    prevOrder.technical.technicalDiagnosis !== nextOrder.technical.technicalDiagnosis ||
+    prevOrder.technical.shareInPassport !== nextOrder.technical.shareInPassport ||
+    JSON.stringify(prevOrder.technical.dtcCodes) !== JSON.stringify(nextOrder.technical.dtcCodes) ||
+    JSON.stringify(prevOrder.technical.photos) !== JSON.stringify(nextOrder.technical.photos) ||
+    changedInspectionItems.length > 0;
+
+  if (technicalChanged) {
+    basePayload.technical = {
       customerComplaint: nextOrder.technical.customerComplaint,
       technicalDiagnosis: nextOrder.technical.technicalDiagnosis,
       dtcCodes: nextOrder.technical.dtcCodes,
       photos: nextOrder.technical.photos,
       shareInPassport: nextOrder.technical.shareInPassport,
-    },
-    internalLedger: {
+      ...(changedInspectionItems.length > 0 ? { inspectionItems: changedInspectionItems } : {}),
+    };
+  }
+
+  const ledgerChanged =
+    prevOrder.internalLedger.partsActualCost !== nextOrder.internalLedger.partsActualCost ||
+    prevOrder.internalLedger.privateNotes !== nextOrder.internalLedger.privateNotes ||
+    prevOrder.internalLedger.supplierNotes !== nextOrder.internalLedger.supplierNotes;
+
+  if (ledgerChanged) {
+    basePayload.internalLedger = {
       partsActualCost: nextOrder.internalLedger.partsActualCost,
       privateNotes: nextOrder.internalLedger.privateNotes,
       supplierNotes: nextOrder.internalLedger.supplierNotes,
-    },
-  });
+    };
+  }
+
+  if (Object.keys(basePayload).length > 0) {
+    await patchOrderInDb(nextOrder.id, basePayload);
+  }
 
   const prevLineMap = new Map(prevOrder.commercialLines.map((l) => [l.id, l]));
-  const addedLines = nextOrder.commercialLines.filter((l) => !prevLineMap.has(l.id));
+  const nextLineIds = new Set(nextOrder.commercialLines.map((l) => l.id));
 
+  // Altas de líneas comerciales
+  const addedLines = nextOrder.commercialLines.filter((l) => !prevLineMap.has(l.id));
   for (const line of addedLines) {
     await patchOrderInDb(nextOrder.id, {
       addLine: {
@@ -301,6 +354,17 @@ export async function syncOrderDiffToDb(
     });
   }
 
+  // Eliminaciones de líneas comerciales (con reversión de Kardex en backend si corresponde)
+  const removedLines = prevOrder.commercialLines.filter(
+    (l) => !nextLineIds.has(l.id) && isValidUuid(l.id)
+  );
+  for (const line of removedLines) {
+    await patchOrderInDb(nextOrder.id, {
+      removeLineId: line.id,
+    });
+  }
+
+  // Cambios de estado de aprobación (ej. aprobación en mostrador)
   for (const line of nextOrder.commercialLines) {
     const prevLine = prevLineMap.get(line.id);
     if (prevLine && prevLine.approvalState !== line.approvalState && isValidUuid(line.id)) {
@@ -313,6 +377,7 @@ export async function syncOrderDiffToDb(
     }
   }
 
+  // Altas de pagos
   const prevPaymentIds = new Set(prevOrder.payments.map((p) => p.id));
   const addedPayments = nextOrder.payments.filter((p) => !prevPaymentIds.has(p.id));
   for (const payment of addedPayments) {
@@ -325,6 +390,7 @@ export async function syncOrderDiffToDb(
     });
   }
 
+  // Altas de subórdenes inter-taller
   const prevSubIds = new Set(prevOrder.subOrders.map((s) => s.id));
   const addedSubOrders = nextOrder.subOrders.filter((s) => !prevSubIds.has(s.id));
   for (const sub of addedSubOrders) {
@@ -340,7 +406,12 @@ export async function syncOrderDiffToDb(
     });
   }
 
-  if (addedLines.length > 0 || addedPayments.length > 0 || addedSubOrders.length > 0) {
+  if (
+    addedLines.length > 0 ||
+    removedLines.length > 0 ||
+    addedPayments.length > 0 ||
+    addedSubOrders.length > 0
+  ) {
     const fresh = await fetchOrdersFromDb(nextOrder.organizationId);
     return fresh.orders.find((o) => o.id === nextOrder.id) ?? null;
   }
@@ -379,7 +450,6 @@ export async function createInventoryItemInDb(
       defaultWarrantyMonths: item.defaultWarrantyMonths,
     }),
   });
-
   const data = await parseJsonOrThrow<{
     item: {
       id: string;
@@ -476,11 +546,9 @@ export async function createRfqInDb(
       vehicleReference: rfq.vehicleReference,
     }),
   });
-
   const data = await parseJsonOrThrow<{
     request: { id: string; createdAt?: string };
   }>(res);
-
   return {
     ...rfq,
     id: data.request.id,
@@ -509,11 +577,9 @@ export async function submitRfqOfferInDb(
       notes: offer.notes,
     }),
   });
-
   const data = await parseJsonOrThrow<{
     offer: PartsQuoteOffer;
   }>(res);
-
   return data.offer;
 }
 

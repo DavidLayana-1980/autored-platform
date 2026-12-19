@@ -5,10 +5,13 @@ import {
   Bell,
   Calendar,
   Car,
+  Check,
   CheckCircle2,
+  Copy,
   FileText,
   Gauge,
   Plus,
+  Share2,
   ShieldCheck,
   Unlink,
   Wallet,
@@ -27,7 +30,14 @@ import {
   getRtvMonthFromPlate,
   getRtvScheduleForVehicle,
 } from '@/utils/ecuadorRtv';
-import { formatNumberEc, formatPlateDisplay, formatUsd, normalizePlate } from '@/utils/whatsapp';
+import {
+  buildWhatsAppUrl,
+  formatNumberEc,
+  formatPlateDisplay,
+  formatUsd,
+  getAppBaseUrl,
+  normalizePlate,
+} from '@/utils/whatsapp';
 
 interface GarageVehiclesViewProps {
   vehicles: GarageVehicle[];
@@ -68,6 +78,8 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
   const [showArchived, setShowArchived] = useState(false);
   const [editingKmId, setEditingKmId] = useState<string | null>(null);
   const [kmDraft, setKmDraft] = useState('');
+  const [transferVehicle, setTransferVehicle] = useState<GarageVehicle | null>(null);
+  const [copiedTransferLink, setCopiedTransferLink] = useState(false);
 
   // Formulario nuevo vehículo
   const [nickname, setNickname] = useState('');
@@ -110,6 +122,7 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
 
   const detectedRtvMonth = getRtvMonthFromPlate(plate);
   const currentYear = referenceDate ? referenceDate.getFullYear() : 2026;
+
   const handleCreateVehicle = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPlate = normalizePlate(plate);
@@ -168,6 +181,15 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
       currentUsageReading: parsed,
     });
     setEditingKmId(null);
+  };
+
+  const handleConfirmVehicleSold = (vehicle: GarageVehicle) => {
+    onUpdateVehicle({
+      ...vehicle,
+      isActive: false,
+      allowWorkshopHistorySync: false,
+    });
+    setTransferVehicle(null);
   };
 
   return (
@@ -265,9 +287,7 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Placa *
-              </label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Placa *</label>
               <input
                 type="text"
                 required
@@ -290,7 +310,7 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
                 }}
                 className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
               >
-                {(Object.keys(ASSET_TYPE_LABELS) as Array<keyof typeof ASSET_TYPE_LABELS>).map(
+                {(Object.keys(ASSET_TYPE_LABELS) as Array<Exclude<AssetType, 'STANDALONE_PART'>>).map(
                   (key) => (
                     <option key={key} value={key}>
                       {ASSET_TYPE_LABELS[key]}
@@ -311,7 +331,6 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
                 className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm"
               />
             </div>
-
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Marca *</label>
               <input
@@ -343,7 +362,6 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
                 className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono"
               />
             </div>
-
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 {usageUnit === 'ENGINE_HOURS' ? 'Horómetro actual (hrs)' : 'Kilometraje actual'}
@@ -424,18 +442,37 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
 
       {/* Tarjetas de vehículos */}
       {visibleVehicles.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
-          <Car className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-          <p className="text-sm font-semibold text-slate-800">
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+          <Car className="w-9 h-9 text-slate-400 mx-auto" />
+          <p className="text-base font-bold text-slate-900">
             {showArchived
               ? 'No tienes vehículos archivados o vendidos.'
-              : 'Todavía no has agregado vehículos a tu Garage.'}
+              : 'Agrega tu primera placa en 10 segundos'}
           </p>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            {showArchived
+              ? 'Cuando vendas un vehículo, aparecerá aquí conservando tus gastos históricos de forma privada.'
+              : 'Calculamos automáticamente tu mes de RTV / matriculación Ecuador y sincronizamos el Pasaporte Técnico cuando visites talleres AutoRed.'}
+          </p>
+          {!showArchived && (
+            <button
+              type="button"
+              onClick={() => setShowAddForm(true)}
+              className="min-h-[44px] px-5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 inline-flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              Agregar mi primer vehículo
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {visibleVehicles.map((vehicle) => {
-            const rtv = getRtvScheduleForVehicle(vehicle.plateDisplay, vehicle.rtvCompletedYear, referenceDate);
+            const rtv = getRtvScheduleForVehicle(
+              vehicle.plateDisplay,
+              vehicle.rtvCompletedYear,
+              referenceDate
+            );
             const vehicleExpenses = expenses
               .filter((e) => e.assetId === vehicle.assetId)
               .reduce((sum, e) => sum + e.amount, 0);
@@ -524,7 +561,6 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
                           </button>
                         )}
                       </div>
-
                       {editingKmId === vehicle.id ? (
                         <div className="flex items-center gap-1.5 mt-1.5">
                           <input
@@ -546,11 +582,12 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
                           {formatNumberEc(vehicle.currentUsageReading)} {unitLabel}
                         </p>
                       )}
-
                       {remainingToService !== null && (
                         <p
                           className={`text-[11px] mt-1 ${
-                            remainingToService <= 1000 ? 'text-amber-700 font-semibold' : 'text-slate-500'
+                            remainingToService <= 1000
+                              ? 'text-amber-700 font-semibold'
+                              : 'text-slate-500'
                           }`}
                         >
                           {remainingToService <= 0
@@ -625,20 +662,34 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateVehicle({
-                          ...vehicle,
-                          isActive: !vehicle.isActive,
-                        })
-                      }
-                      className="flex items-center gap-1 text-slate-500 hover:text-red-700"
-                      title="Al desvincular por venta, tus gastos privados y bóveda jamás pasan al nuevo dueño"
-                    >
-                      <Unlink className="w-3.5 h-3.5" />
-                      {vehicle.isActive ? 'Marcar vendido / desvincular' : 'Reactivar en Garage'}
-                    </button>
+                    {vehicle.isActive ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCopiedTransferLink(false);
+                          setTransferVehicle(vehicle);
+                        }}
+                        className="flex items-center gap-1 text-slate-600 hover:text-blue-700 font-semibold"
+                        title="Desvincular por venta y entregar Pasaporte Técnico al comprador"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                        Vendí este vehículo
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateVehicle({
+                            ...vehicle,
+                            isActive: true,
+                            allowWorkshopHistorySync: true,
+                          })
+                        }
+                        className="flex items-center gap-1 text-blue-700 hover:underline font-semibold"
+                      >
+                        Reactivar en Garage
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -680,6 +731,122 @@ export const GarageVehiclesView: React.FC<GarageVehiclesViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal Transferencia Segura por Venta */}
+      {transferVehicle && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setTransferVehicle(null)}
+        >
+          <div
+            className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-950">
+                  Transferencia segura · {transferVehicle.plateDisplay}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {transferVehicle.brand} {transferVehicle.model} {transferVehicle.year}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferVehicle(null)}
+                aria-label="Cerrar"
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-slate-700">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 space-y-1.5">
+                <p className="font-bold text-emerald-950">Privacidad protegida al 100%</p>
+                <ul className="list-disc pl-4 space-y-1 text-emerald-900">
+                  <li>
+                    Tus <strong>gastos privados, recibos y bóveda de documentos</strong> nunca pasan
+                    al comprador (quedan archivados solo para ti).
+                  </li>
+                  <li>
+                    Al marcarlo vendido, dejarás de recibir nuevas órdenes de taller de esta placa.
+                  </li>
+                  <li>
+                    El nuevo comprador hereda únicamente el <strong>Pasaporte Técnico Capa 1</strong>{' '}
+                    al registrar la placa {transferVehicle.plateDisplay} en su propio AutoRed Garage.
+                  </li>
+                </ul>
+              </div>
+
+              {transferVehicle.passportToken && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <p className="font-semibold text-slate-900">
+                    Envía el Pasaporte Técnico al comprador antes de cerrar:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={buildWhatsAppUrl(
+                        null,
+                        [
+                          `Hola, aquí tienes el Pasaporte Técnico Verificado de tu nuevo ${transferVehicle.brand} ${transferVehicle.model} ${transferVehicle.year} (Placa ${transferVehicle.plateDisplay}):`,
+                          `${getAppBaseUrl()}/p/${transferVehicle.passportToken}`,
+                          `Puedes registrar la placa gratis en ${getAppBaseUrl()}/garage para seguir su historial y alertas RTV Ecuador.`,
+                        ].join('\n')
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[40px] px-3.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 inline-flex items-center gap-1.5"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      Enviar por WhatsApp al comprador
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard
+                          ?.writeText(`${getAppBaseUrl()}/p/${transferVehicle.passportToken}`)
+                          .catch(() => {});
+                        setCopiedTransferLink(true);
+                      }}
+                      className="min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
+                    >
+                      {copiedTransferLink ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-700" />
+                          Enlace copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar enlace
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTransferVehicle(null)}
+                className="min-h-[42px] px-4 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmVehicleSold(transferVehicle)}
+                className="min-h-[42px] px-4 rounded-lg bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800"
+              >
+                Confirmar venta y archivar vehículo
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
